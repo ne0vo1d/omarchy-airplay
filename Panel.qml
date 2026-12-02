@@ -321,7 +321,7 @@ Panel {
                   onClicked: {
                     if (!root.hostWidget) return
                     if (receiverRow.selected) root.hostWidget.clearSelection()
-                    else root.hostWidget.selectReceiver(receiverRow.modelData.name, receiverRow.modelData.address, receiverRow.modelData.deviceId)
+                    else root.hostWidget.selectReceiver(receiverRow.modelData.name, receiverRow.modelData.address, receiverRow.modelData.deviceId, receiverRow.modelData.port)
                   }
                 }
 
@@ -341,7 +341,7 @@ Panel {
                     fontFamily: root.fontFamily
                     onClicked: {
                       if (!root.hostWidget) return
-                      root.hostWidget.selectReceiver(receiverRow.modelData.name, receiverRow.modelData.address, receiverRow.modelData.deviceId)
+                      root.hostWidget.selectReceiver(receiverRow.modelData.name, receiverRow.modelData.address, receiverRow.modelData.deviceId, receiverRow.modelData.port)
                       root.hostWidget.startMirror()
                     }
                   }
@@ -356,7 +356,7 @@ Panel {
                     fontFamily: root.fontFamily
                     onClicked: {
                       if (!root.hostWidget) return
-                      root.hostWidget.selectReceiver(receiverRow.modelData.name, receiverRow.modelData.address, receiverRow.modelData.deviceId)
+                      root.hostWidget.selectReceiver(receiverRow.modelData.name, receiverRow.modelData.address, receiverRow.modelData.deviceId, receiverRow.modelData.port)
                       root.hostWidget.startExtend()
                     }
                   }
