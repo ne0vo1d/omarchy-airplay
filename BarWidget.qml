@@ -61,7 +61,7 @@ BarWidget {
   function t(key, values) { return I18n.t(root.localeName, key, values) }
 
   function notify(title, message) {
-    Quickshell.execDetached(["omarchy-notification-send", "-g", "󰐨", title, message])
+    Quickshell.execDetached(["omarchy-notification-send", "-g", "󰀟", title, message])
   }
 
   function injectPanel() {

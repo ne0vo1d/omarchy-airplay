@@ -93,7 +93,7 @@ Panel {
 
             iconComponent: Component {
               Text {
-                text: "󰐨"
+                text: "󰀟"
                 textFormat: Text.PlainText
                 color: root.mirroring ? Color.accent : root.foreground
                 font.family: root.fontFamily
@@ -268,7 +268,7 @@ Panel {
 
                 Text {
                   id: receiverGlyph
-                  text: receiverRow.paired ? "󰄬" : "󰐨"
+                  text: receiverRow.paired ? "󰄬" : "󰀟"
                   textFormat: Text.PlainText
                   color: receiverRow.paired ? Color.accent : root.dim
                   font.family: root.fontFamily
@@ -333,7 +333,7 @@ Panel {
                   PanelActionButton {
                     visible: !receiverRow.streaming && !receiverRow.pendingHere
                     enabled: !root.mirroring && !root.pendingExtendStart && !root.extendSessionActive
-                    iconText: "󰐨"
+                    iconText: "󰀟"
                     tooltipText: root.t("mirrorTooltip")
                     foreground: root.foreground
                     hoverColor: Color.accent
