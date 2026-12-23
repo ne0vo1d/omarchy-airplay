@@ -7,7 +7,7 @@ import "i18n/I18n.js" as I18n
 
 Panel {
   id: root
-  moduleName: "io.github.etroll.omarchy-airplay"
+  moduleName: "io.github.ne0vo1d.omarchy-airplay"
 
   property var anchorItem: null
   property var hostWidget: null
