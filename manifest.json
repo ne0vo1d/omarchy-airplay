@@ -3,7 +3,7 @@
   "id": "io.github.ne0vo1d.omarchy-airplay",
   "name": "AirPlay Mirror",
   "version": "0.4.0",
-  "author": "Karl Løland",
+  "author": "Karl Løland, maintained by ne0vo1d",
   "license": "MIT",
   "description": "Discover AirPlay receivers and mirror or extend the Omarchy desktop with DoubleTake.",
   "kinds": [
