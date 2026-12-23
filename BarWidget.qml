@@ -878,7 +878,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰐨"
+    text: "󰀟"
     active: root.mirroring
     dimmed: !root.mirroring
     slotSize: Style.bar.statusSlot
