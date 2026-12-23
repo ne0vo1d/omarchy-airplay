@@ -12,10 +12,12 @@ Changes in this fork include DoubleTake 0.7 pairing, the AirPlay port and
 device-id flags, UTF-8 receiver names, stream timeout and discovery fixes, and a
 4K **Extend** mode that turns the TV into a separate second desktop. From
 version 0.4.0 the plugin uses its own ID, `io.github.ne0vo1d.omarchy-airplay`.
-Version 0.4.1 hardens credential file checks, bounds stream line assembly for
-the shell parser, and only reconfigures or removes an **AIRPLAY** output that
-this plugin session created. If you installed ETroll's original, see
-[Moving from ETroll's original](#moving-from-etrolls-original) before installing.
+Version 0.4.2 ties the AIRPLAY ownership marker to the Hyprland compositor
+session and the specific headless output created, validates untrusted
+receiver/settings inputs before privileged firewall and stream commands, and
+keeps the 0.4.1 credential and stream-line hardening. If you installed
+ETroll's original, see [Moving from ETroll's original](#moving-from-etrolls-original)
+before installing.
 
 Companion receiver plugin:
 [ne0vo1d/omarchy-airplay-mirror](https://github.com/ne0vo1d/omarchy-airplay-mirror)
@@ -55,9 +57,9 @@ This is an Omarchy/Arch Linux plugin. It needs:
   AirPlay sender. Older DoubleTake releases use a different pairing flow and
   are not supported.
 - Avahi for receiver discovery, including the `avahi-daemon` service.
-- `jq`, used only to inspect and safely remove an individual saved pairing.
 - Python 3 (provided by a standard Omarchy/Arch installation) for bounded,
   descriptor-safe local state and process supervision.
+- Optional `jq` for troubleshooting commands in this README only.
 - GStreamer runtime plugins required by DoubleTake.
 - Optional firewall assistance: `ufw` and Polkit's `pkexec`.
 
@@ -65,7 +67,7 @@ Install the required repository packages:
 
 ```sh
 sudo pacman -S --needed \
-  avahi jq \
+  avahi \
   gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
   gst-plugins-ugly gst-libav gst-plugin-va \
   pipewire xdg-desktop-portal xdg-desktop-portal-hyprland
@@ -218,8 +220,8 @@ mirroring to that receiver. The extend icon creates the configured headless 4K
 **AIRPLAY** monitor and then starts DoubleTake so the TV becomes a separate
 extended desktop. Stop ends the session. If the session created the AIRPLAY
 monitor, stopping also removes it, so no ghost display is left behind. A
-pre-existing output already named AIRPLAY is left alone (reported, not
-reconfigured or removed).
+pre-existing or stale-marker output already named AIRPLAY is left alone
+(reported, not reconfigured or removed).
 
 For a new receiver, start either action once. The PIN field appears at the top
 of the panel as soon as the receiver shows its PIN. Enter the four digits and
@@ -319,10 +321,28 @@ without following links, then read only when they are regular, user-owned
 files with private permissions (no group/other bits); writers create them
 mode `0600` under umask `077`. Stream output is forwarded with a per-line
 length cap so the shell's delimiter parser cannot retain an unbounded
-unterminated line. Extend records a session marker under `$XDG_RUNTIME_DIR`
-and only reconfigures or removes an AIRPLAY output that marker shows this
-session created. External helper processes have timeouts, output limits, and
-process-group cleanup.
+unterminated line. Extend records a private JSON ownership marker under
+`$XDG_RUNTIME_DIR` with `HYPRLAND_INSTANCE_SIGNATURE` and the created
+output's monitor id (plus serial/description when present). Stop and extend
+re-read live monitors and only touch the output when the signature and
+identity still match; stale markers are cleared and left alone. Missing
+`HYPRLAND_INSTANCE_SIGNATURE` refuses ownership claims. Receiver addresses,
+device ids, port ranges, VAAPI driver names, and the DoubleTake path are
+validated before stream or `pkexec`/`ufw` use. External helpers have
+timeouts, output limits, and process-group cleanup.
+
+### Marketplace capability notes
+
+Automated marketplace scanning may flag these capabilities; they are
+intentional and bounded:
+
+- **privilege** — optional UFW allow/delete for the selected receiver only,
+  via Polkit `pkexec` after an interactive admin prompt. Not used for
+  mirroring itself.
+- **package-manager** / **service-management** / **remote-build** — appear
+  only in README install documentation (`pacman`/`yay`, enabling
+  `avahi-daemon`, and a development `git clone`). The plugin runtime does
+  not install packages, manage services, or build remote sources.
 
 ## Languages
 

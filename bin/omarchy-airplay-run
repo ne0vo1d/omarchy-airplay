@@ -124,7 +124,10 @@ def bounded(cmd,timeout):
 def main():
  a=sys.argv[1:];timeout=12
  if len(a)>=3 and a[0]=="--timeout" and a[2]=="--":
-  timeout=int(a[1]);cmd=a[3:]
+  try:timeout=int(a[1])
+  except ValueError:raise SystemExit(2)
+  if timeout<0 or timeout>600:raise SystemExit(2)
+  cmd=a[3:]
  else:cmd=[os.path.join(os.path.dirname(os.path.realpath(__file__)),"omarchy-airplay-ctl")]+a
  if not cmd:raise SystemExit(2)
  return stream(cmd) if timeout==0 else bounded(cmd,timeout)

@@ -59,6 +59,38 @@ BarWidget {
     return String(value).toLowerCase() === "true"
   }
 
+  function isIpv4(value) {
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(value || ""))
+    if (!m) return false
+    for (var i = 1; i <= 4; i++) {
+      var n = Number(m[i])
+      if (n > 255) return false
+    }
+    return true
+  }
+
+  function isDeviceId(value) {
+    return /^[0-9A-Fa-f:]{2,64}$/.test(String(value || ""))
+  }
+
+  function isPortRange(value) {
+    var m = /^(\d{1,5})-(\d{1,5})$/.exec(String(value || ""))
+    if (!m) return false
+    var lo = Number(m[1]), hi = Number(m[2])
+    return lo >= 1 && hi <= 65535 && lo <= hi
+  }
+
+  function isSafeVaapiDriver(value) {
+    return value === "" || /^[A-Za-z0-9._-]{1,64}$/.test(String(value))
+  }
+
+  function isSafeDoubletakePath(value) {
+    var path = String(value || "")
+    if (path === "doubletake") return true
+    if (path.indexOf("..") >= 0) return false
+    return /^\/[A-Za-z0-9._/-]*\/doubletake$/.test(path)
+  }
+
   function t(key, values) { return I18n.t(root.localeName, key, values) }
 
   function notify(title, message) {
@@ -132,9 +164,20 @@ BarWidget {
   }
 
   function selectReceiver(name, address, deviceId, port) {
+    if (!root.isIpv4(address)) {
+      root.streamError = root.t("invalidSettings")
+      root.injectPanel()
+      return
+    }
+    var id = deviceId || ""
+    if (id !== "" && !root.isDeviceId(id)) {
+      root.streamError = root.t("invalidSettings")
+      root.injectPanel()
+      return
+    }
     root.selectedName = name
     root.selectedAddress = address
-    root.selectedDeviceId = deviceId || ""
+    root.selectedDeviceId = id
     var resolvedPort = Number(port)
     if (!(resolvedPort > 0 && resolvedPort <= 65535)) resolvedPort = 7000
     root.receiverAvailable = true
@@ -251,9 +294,16 @@ BarWidget {
 
   function allowSelectedReceiver() {
     if (root.selectedDeviceId === "" || root.selectedAddress === "") return "no-receiver"
+    if (!root.isIpv4(root.selectedAddress) || !root.isDeviceId(root.selectedDeviceId)) return "invalid-settings"
+    var portRange = String(root.setting("portRange", "60000-60010"))
+    if (!root.isPortRange(portRange)) {
+      root.firewallError = root.t("invalidSettings")
+      root.injectPanel()
+      return "invalid-settings"
+    }
     root.firewallError = ""
     firewallAllowProcess.command = [root.runnerPath, "--timeout", "120", "--", "pkexec", "/usr/bin/ufw", "allow", "from", root.selectedAddress,
-      "to", "any", "port", String(root.setting("portRange", "60000-60010")).replace("-", ":"), "proto", "udp"]
+      "to", "any", "port", portRange.replace("-", ":"), "proto", "udp"]
     firewallAllowProcess.running = true
     root.injectPanel()
     return "authorizing-firewall"
@@ -328,11 +378,15 @@ BarWidget {
     var encoder = String(root.setting("hardwareEncoder", "auto"))
     var fps = Number(root.setting("fps", 30))
     var latency = Number(root.setting("targetLatencyMs", 180))
-    if (!(executable === "doubletake" || /^\/[A-Za-z0-9._/-]*\/doubletake$/.test(executable))) return null
-    if (!/^\d{1,5}-\d{1,5}$/.test(portRange) || ["h264", "hevc", "auto"].indexOf(codec) < 0 ||
-        ["auto", "vaapi", "nvenc", "openh264", "none"].indexOf(encoder) < 0 || fps < 15 || fps > 60 || latency < 0 || latency > 1000) return null
-    var command = ["env"]
     var vaapiDriver = String(root.setting("vaapiDriver", ""))
+    if (!root.isSafeDoubletakePath(executable)) return null
+    if (!root.isIpv4(root.selectedAddress)) return null
+    if (root.selectedDeviceId !== "" && !root.isDeviceId(root.selectedDeviceId)) return null
+    if (!root.isPortRange(portRange) || !root.isSafeVaapiDriver(vaapiDriver) ||
+        ["h264", "hevc", "auto"].indexOf(codec) < 0 ||
+        ["auto", "vaapi", "nvenc", "openh264", "none"].indexOf(encoder) < 0 ||
+        fps < 15 || fps > 60 || latency < 0 || latency > 1000) return null
+    var command = ["env"]
     if (vaapiDriver !== "") command.push("LIBVA_DRIVER_NAME=" + vaapiDriver)
     command.push(executable)
     command.push("-target", root.selectedAddress)
@@ -532,14 +586,17 @@ BarWidget {
     onExited: function(code) {
       if (code === 0) {
         var fields = String(loadProcess.outText).trim().split("\t")
-        if (fields.length >= 2) {
-          root.selectedName = fields[0]
-          root.selectedAddress = fields[1]
-          root.selectedDeviceId = fields[2] || ""
-          var savedPort = fields.length >= 4 ? Number(fields[3]) : 7000
-          root.selectedPort = (savedPort > 0 && savedPort <= 65535) ? savedPort : 7000
-          root.receiverAvailable = false
-          root.checkPairing()
+        if (fields.length >= 2 && root.isIpv4(fields[1])) {
+          var loadedId = fields[2] || ""
+          if (loadedId === "" || root.isDeviceId(loadedId)) {
+            root.selectedName = fields[0]
+            root.selectedAddress = fields[1]
+            root.selectedDeviceId = loadedId
+            var savedPort = fields.length >= 4 ? Number(fields[3]) : 7000
+            root.selectedPort = (savedPort > 0 && savedPort <= 65535) ? savedPort : 7000
+            root.receiverAvailable = false
+            root.checkPairing()
+          }
         }
       }
       loadProcess.outText = ""
@@ -648,13 +705,14 @@ BarWidget {
     property string errText: ""
     stderr: StdioCollector { waitForEnd: true; onStreamFinished: firewallAllowProcess.errText = text }
     onExited: function(code) {
-      if (code === 0) {
-        firewallSaveProcess.command = [root.ctlPath, "firewall-save", root.selectedDeviceId, root.selectedAddress,
-          String(root.setting("portRange", "60000-60010"))]
+      var portRange = String(root.setting("portRange", "60000-60010"))
+      if (code === 0 && root.isIpv4(root.selectedAddress) && root.isDeviceId(root.selectedDeviceId) && root.isPortRange(portRange)) {
+        firewallSaveProcess.command = [root.ctlPath, "firewall-save", root.selectedDeviceId, root.selectedAddress, portRange]
         firewallSaveProcess.running = true
         root.firewallManaged = true
         root.notify(root.t("firewallAllowedTitle"), root.t("firewallAllowed", { address: root.selectedAddress }))
-      } else root.firewallError = root.t("firewallAllowFailed")
+      } else if (code === 0) root.firewallError = root.t("invalidSettings")
+      else root.firewallError = root.t("firewallAllowFailed")
       firewallAllowProcess.errText = ""
       root.injectPanel()
     }
@@ -669,7 +727,10 @@ BarWidget {
     onExited: function(code) {
       var fields = String(firewallLookupForForgetProcess.outText).trim().split("\t")
       firewallLookupForForgetProcess.outText = ""
-      if (code !== 0 || fields.length < 3) { root.finishForget(); return }
+      if (code !== 0 || fields.length < 3 || !root.isIpv4(fields[1]) || !root.isPortRange(fields[2])) {
+        root.finishForget()
+        return
+      }
       firewallRemoveProcess.command = [root.runnerPath, "--timeout", "120", "--", "pkexec", "/usr/bin/ufw", "--force", "delete", "allow", "from", fields[1],
         "to", "any", "port", String(fields[2]).replace("-", ":"), "proto", "udp"]
       firewallRemoveProcess.running = true
