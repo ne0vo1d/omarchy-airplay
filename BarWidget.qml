@@ -17,27 +17,39 @@ BarWidget {
   property string selectedName: ""
   property string selectedAddress: ""
   property string selectedDeviceId: ""
+  property int selectedPort: 7000
   property bool receiverAvailable: false
   property bool pairingRequired: false
   property bool pairingPromptActive: false
+  property bool configuredPasswordRequired: false
+  property string pendingCredential: ""
   property string discoveryError: ""
   property string streamError: ""
+  property string lastStreamLine: ""
   property string networkDescription: ""
   property string firewallError: ""
   property bool firewallManaged: false
+  property bool virtualDisplayActive: false
+  property string virtualDisplayInfo: ""
+  property string virtualDisplayError: ""
   property string forgettingAddress: ""
   property bool deliberateStop: false
-  property string queuedPairCode: ""
-  property string pendingStartPairCode: ""
   property bool pairingAttemptInFlight: false
+  property string streamingAddress: ""
+  property bool extendSessionActive: false
+  property bool pendingExtendStart: false
+  property bool virtualDisablePending: false
+  property bool cancelLaunch: false
 
   readonly property bool mirroring: mirrorProcess.running
   readonly property bool opened: panelLoader.item ? panelLoader.item.opened === true : false
 
   readonly property var mirroredProperties: [
     "bar", "settings", "receivers", "selectedName", "selectedAddress",
-    "selectedDeviceId", "receiverAvailable", "pairingRequired", "pairingPromptActive", "discoveryError", "streamError", "mirroring",
-    "networkDescription", "firewallError", "firewallManaged"
+    "selectedDeviceId", "selectedPort", "receiverAvailable", "pairingRequired", "pairingPromptActive", "configuredPasswordRequired", "discoveryError", "streamError", "mirroring",
+    "streamingAddress", "extendSessionActive", "pendingExtendStart",
+    "networkDescription", "firewallError", "firewallManaged",
+    "virtualDisplayActive", "virtualDisplayInfo", "virtualDisplayError"
   ]
 
   function boolSetting(key, fallback) {
@@ -67,6 +79,7 @@ BarWidget {
     if (panelLoader.item) panelLoader.item.open()
     root.discover()
     root.refreshNetwork()
+    root.refreshVirtualDisplay()
   }
 
   function close() {
@@ -86,32 +99,57 @@ BarWidget {
     root.injectPanel()
   }
 
+  function pinSelected(list) {
+    if (root.selectedAddress === "") return list
+    var pinned = []
+    var rest = []
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].address === root.selectedAddress) pinned.push(list[i])
+      else rest.push(list[i])
+    }
+    return pinned.concat(rest)
+  }
+
   function parseReceivers(text) {
     var found = []
     var lines = String(text).trim().split("\n")
     for (var i = 0; i < lines.length; i++) {
       if (lines[i] === "") continue
       var fields = lines[i].split("\t")
-      if (fields.length >= 2) found.push({
-        name: fields[0],
-        address: fields[1],
-        deviceId: fields[2] || "",
-        paired: fields[3] === "1"
-      })
+      if (fields.length >= 2) {
+        var p = fields.length >= 5 ? Number(fields[4]) : 7000
+        found.push({
+          name: fields[0],
+          address: fields[1],
+          deviceId: fields[2] || "",
+          paired: fields[3] === "1",
+          port: (p > 0 && p <= 65535) ? p : 7000
+        })
+      }
     }
-    return found
+    return root.pinSelected(found)
   }
 
-  function selectReceiver(name, address, deviceId) {
+  function selectReceiver(name, address, deviceId, port) {
     root.selectedName = name
     root.selectedAddress = address
     root.selectedDeviceId = deviceId || ""
+    var resolvedPort = Number(port)
+    if (!(resolvedPort > 0 && resolvedPort <= 65535)) resolvedPort = 7000
     root.receiverAvailable = true
     root.pairingPromptActive = false
+    root.configuredPasswordRequired = false
     for (var i = 0; i < root.receivers.length; i++) {
-      if (root.receivers[i].address === address) root.pairingRequired = !root.receivers[i].paired
+      if (root.receivers[i].address === address) {
+        root.pairingRequired = !root.receivers[i].paired
+        if (!(Number(port) > 0 && Number(port) <= 65535) && root.receivers[i].port > 0) {
+          resolvedPort = root.receivers[i].port
+        }
+      }
     }
-    saveProcess.command = [root.ctlPath, "save", name, address, root.selectedDeviceId]
+    root.selectedPort = resolvedPort
+    root.receivers = root.pinSelected(root.receivers)
+    saveProcess.command = [root.ctlPath, "save", name, address, root.selectedDeviceId, String(root.selectedPort)]
     saveProcess.running = true
     root.checkPairing()
     root.refreshFirewallState()
@@ -121,6 +159,85 @@ BarWidget {
   function refreshNetwork() {
     networkProcess.command = [root.ctlPath, "network"]
     networkProcess.running = true
+  }
+
+  function refreshVirtualDisplay() {
+    if (virtualStatusProcess.running) return
+    virtualStatusProcess.command = [root.ctlPath, "virtual-status"]
+    virtualStatusProcess.running = true
+  }
+
+  function enableVirtualDisplay() {
+    if (virtualToggleProcess.running) return "busy"
+    var mode = String(root.setting("virtualDisplayMode", "3840x2160@60"))
+    var scale = String(root.setting("virtualDisplayScale", "2"))
+    root.virtualDisplayError = ""
+    root.virtualDisablePending = false
+    virtualToggleProcess.forExtend = false
+    virtualToggleProcess.targetState = true
+    virtualToggleProcess.command = [root.ctlPath, "virtual-on", mode, scale]
+    virtualToggleProcess.running = true
+    root.injectPanel()
+    return "enabling"
+  }
+
+  function disableVirtualDisplay() {
+    if (virtualToggleProcess.running) {
+      root.virtualDisablePending = true
+      return "queued"
+    }
+    root.virtualDisablePending = false
+    root.virtualDisplayError = ""
+    virtualToggleProcess.forExtend = false
+    virtualToggleProcess.targetState = false
+    virtualToggleProcess.command = [root.ctlPath, "virtual-off"]
+    virtualToggleProcess.running = true
+    root.injectPanel()
+    return "disabling"
+  }
+
+  function toggleVirtualDisplay() {
+    return root.virtualDisplayActive ? root.disableVirtualDisplay() : root.enableVirtualDisplay()
+  }
+
+  function startMirror() {
+    if (root.mirroring) return "already-running"
+    if (root.pendingExtendStart || root.extendSessionActive) return "busy"
+    return root.start()
+  }
+
+  function startExtend() {
+    if (root.mirroring) return "already-running"
+    if (root.pendingExtendStart) return "busy"
+    if (root.selectedAddress === "") {
+      root.open()
+      return "no-receiver"
+    }
+    if (clearRestoreProcess.running) return "preparing-capture"
+    if (root.cancelLaunch) return "cancelling"
+    if (virtualToggleProcess.running) {
+      if (!virtualToggleProcess.targetState) return "busy"
+      root.virtualDisablePending = false
+      virtualToggleProcess.forExtend = true
+      root.pendingExtendStart = true
+      root.extendSessionActive = true
+      root.injectPanel()
+      return "enabling"
+    }
+    var mode = String(root.setting("virtualDisplayMode", "3840x2160@60"))
+    var scale = String(root.setting("virtualDisplayScale", "2"))
+    root.streamError = ""
+    root.virtualDisplayError = ""
+    root.virtualDisablePending = false
+    root.cancelLaunch = false
+    root.pendingExtendStart = true
+    root.extendSessionActive = true
+    virtualToggleProcess.forExtend = true
+    virtualToggleProcess.targetState = true
+    virtualToggleProcess.command = [root.ctlPath, "virtual-on", mode, scale]
+    virtualToggleProcess.running = true
+    root.injectPanel()
+    return "enabling"
   }
 
   function refreshFirewallState() {
@@ -146,9 +263,12 @@ BarWidget {
     root.selectedName = ""
     root.selectedAddress = ""
     root.selectedDeviceId = ""
+    root.selectedPort = 7000
     root.receiverAvailable = false
     root.pairingRequired = false
     root.pairingPromptActive = false
+    root.configuredPasswordRequired = false
+    root.pendingCredential = ""
     clearProcess.command = [root.ctlPath, "clear"]
     clearProcess.running = true
     root.injectPanel()
@@ -170,7 +290,8 @@ BarWidget {
       root.injectPanel()
       return
     }
-    if (root.mirroring && receiver.address === root.selectedAddress) root.stop()
+    if (root.mirroring && receiver.address === (root.streamingAddress !== "" ? root.streamingAddress : root.selectedAddress)) root.stop()
+    else if (!root.mirroring && receiver.address === root.selectedAddress && (root.pendingExtendStart || root.extendSessionActive)) root.stop()
     root.forgettingAddress = receiver.address
     pendingForgetReceiver = receiver
     firewallLookupForForgetProcess.command = [root.ctlPath, "firewall-load", receiver.deviceId]
@@ -190,7 +311,8 @@ BarWidget {
         name: receiver.name,
         address: receiver.address,
         deviceId: receiver.deviceId,
-        paired: receiver.address === address ? paired : receiver.paired
+        paired: receiver.address === address ? paired : receiver.paired,
+        port: receiver.port || 7000
       })
     }
     root.receivers = updated
@@ -198,7 +320,7 @@ BarWidget {
     root.injectPanel()
   }
 
-  function streamCommand(pairCode) {
+  function streamCommand() {
     var executable = String(root.setting("doubletakePath", "doubletake"))
     var portRange = String(root.setting("portRange", "60000-60010"))
     var codec = String(root.setting("videoCodec", "h264"))
@@ -213,47 +335,92 @@ BarWidget {
     if (vaapiDriver !== "") command.push("LIBVA_DRIVER_NAME=" + vaapiDriver)
     command.push(executable)
     command.push("-target", root.selectedAddress)
+    if (root.selectedPort > 0 && root.selectedPort <= 65535 && root.selectedPort !== 7000) {
+      command.push("-port", String(root.selectedPort))
+    }
     if (root.selectedDeviceId !== "") command.push("-device-id", root.selectedDeviceId)
     command.push("-port-range", portRange, "-video-codec", codec, "-hwaccel", encoder, "-fps", String(fps), "-target-latency-ms", String(latency))
     if (!root.boolSetting("audio", false)) command.push("-no-audio")
-    if (pairCode !== "") command.push("-pair")
-    // A mirroring session runs until it is stopped, so it gets no timeout.
     return [root.runnerPath, "--timeout", "0", "--"].concat(command)
   }
 
-  function launchStream(pairCode) {
+  function launchStream(credential) {
     root.streamError = ""
     root.deliberateStop = false
-    var command = root.streamCommand(pairCode || "")
-    if (command === null) { root.streamError = "Invalid DoubleTake settings"; root.injectPanel(); return "invalid-settings" }
+    root.cancelLaunch = false
+    var secret = credential || root.pendingCredential || ""
+    root.pendingCredential = ""
+    var command = root.streamCommand()
+    if (command === null) {
+      root.streamError = root.t("invalidSettings")
+      if (root.extendSessionActive || root.pendingExtendStart) {
+        root.extendSessionActive = false
+        root.pendingExtendStart = false
+        root.disableVirtualDisplay()
+      }
+      root.injectPanel()
+      return "invalid-settings"
+    }
+    root.streamingAddress = root.selectedAddress
+    root.lastStreamLine = ""
     mirrorProcess.command = command
-    // The PIN goes in the environment, not on the command line where other processes can read it.
-    mirrorProcess.environment = pairCode ? { DOUBLETAKE_CODE: pairCode } : ({})
+    // Prefer Process.environment over argv so the secret is not visible in ps.
+    mirrorProcess.environment = secret ? { DOUBLETAKE_CODE: secret } : ({})
     mirrorProcess.running = true
     root.notify(root.t("mirroringTitle"), root.t("connecting", { name: root.selectedName }))
     root.injectPanel()
     return "starting"
   }
 
-  function start(pairCode) {
+  function start() {
     if (root.mirroring) return "already-running"
     if (clearRestoreProcess.running) return "preparing-capture"
+    if (root.cancelLaunch) return "cancelling"
     if (root.selectedAddress === "") {
       root.open()
       return "no-receiver"
     }
-    if ((pairCode || "") === "") root.pairingPromptActive = true
-    root.pendingStartPairCode = pairCode || ""
+    root.streamError = ""
+    root.pairingPromptActive = false
     if (root.boolSetting("alwaysPromptForCapture", true) && root.selectedDeviceId !== "") {
       clearRestoreProcess.command = [root.ctlPath, "clear-restore", root.selectedDeviceId]
       clearRestoreProcess.running = true
+      root.injectPanel()
       return "preparing-capture"
     }
-    return root.launchStream(root.pendingStartPairCode)
+    return root.launchStream()
   }
 
   function stop(silent) {
-    if (!root.mirroring) return "stopped"
+    if (root.pendingExtendStart) {
+      root.pendingExtendStart = false
+      root.extendSessionActive = false
+      if (clearRestoreProcess.running) {
+        root.cancelLaunch = true
+        clearRestoreProcess.running = false
+      }
+      if (!root.mirroring) {
+        root.disableVirtualDisplay()
+        if (!silent) root.notify(root.t("mirroringTitle"), root.t("stopped", { name: root.selectedName }))
+        root.injectPanel()
+        return "stopping"
+      }
+    }
+    if (!root.mirroring) {
+      if (root.extendSessionActive || clearRestoreProcess.running) {
+        var wasExtend = root.extendSessionActive
+        root.extendSessionActive = false
+        if (clearRestoreProcess.running) {
+          root.cancelLaunch = true
+          clearRestoreProcess.running = false
+        }
+        if (wasExtend) root.disableVirtualDisplay()
+        if (!silent) root.notify(root.t("mirroringTitle"), root.t("stopped", { name: root.selectedName }))
+        root.injectPanel()
+        return "stopping"
+      }
+      return "stopped"
+    }
     root.deliberateStop = true
     mirrorProcess.running = false
     if (!silent) root.notify(root.t("mirroringTitle"), root.t("stopped", { name: root.selectedName }))
@@ -262,23 +429,76 @@ BarWidget {
   }
 
   function pair(code) {
-    var clean = String(code).replace(/\s/g, "")
-    if (!/^\d{4}$/.test(clean)) return "invalid-code"
+    var raw = String(code)
+    if (raw.length < 1 || raw.length > 128 || /[\u0000-\u001f\u007f]/.test(raw)) return "invalid-code"
+    var pin = raw.replace(/\s/g, "")
+    var isPin = /^\d{4}$/.test(pin)
+    var credential = isPin ? pin : raw
+    if (root.mirroring && isPin && !root.configuredPasswordRequired) {
+      root.pairingAttemptInFlight = true
+      root.pairingPromptActive = false
+      pairingCompleteTimer.restart()
+      mirrorProcess.write(credential + "\n")
+      root.injectPanel()
+      return "pairing"
+    }
     root.setReceiverPairing(root.selectedAddress, true)
     root.pairingPromptActive = false
     root.pairingAttemptInFlight = true
     pairingCompleteTimer.restart()
+    root.pendingCredential = credential
     if (root.mirroring) {
-      root.queuedPairCode = clean
-      root.stop(true)
-      return "restarting-for-pairing"
+      root.deliberateStop = true
+      mirrorProcess.running = false
+      Qt.callLater(function() {
+        var result = root.start()
+        if (!(result === "preparing-capture" || result === "starting")) {
+          root.pairingPromptActive = true
+          root.pendingCredential = ""
+        }
+        root.injectPanel()
+      })
+      root.injectPanel()
+      return "pairing"
     }
-    return root.start(clean)
+    var result = root.start()
+    if (result === "preparing-capture" || result === "starting") root.pairingPromptActive = false
+    else {
+      root.pairingPromptActive = true
+      root.pendingCredential = ""
+    }
+    root.injectPanel()
+    return result === "starting" || result === "preparing-capture" ? "pairing" : result
+  }
+
+  function handleStreamLine(line) {
+    var text = String(line || "")
+    if (text.trim() !== "") root.lastStreamLine = text.trim()
+    var lower = text.toLowerCase()
+    if (lower.indexOf("enter the pin") >= 0 && !root.pairingPromptActive) {
+      root.pairingPromptActive = true
+      root.pairingRequired = true
+      root.injectPanel()
+    }
+    if (lower.indexOf("pairing complete") >= 0 || lower.indexOf("pairing successful") >= 0 ||
+        lower.indexOf("paired successfully") >= 0) {
+      root.pairingAttemptInFlight = false
+      pairingCompleteTimer.stop()
+      root.pairingPromptActive = false
+      var pairedAddress = root.streamingAddress !== "" ? root.streamingAddress : root.selectedAddress
+      if (pairedAddress !== "") root.setReceiverPairing(pairedAddress, true)
+      root.discover()
+    } else if (lower.indexOf("pairing failed") >= 0 || lower.indexOf("invalid pin") >= 0) {
+      root.pairingAttemptInFlight = false
+      pairingCompleteTimer.stop()
+      root.pairingPromptActive = true
+      root.injectPanel()
+    }
   }
 
   function toggleStream() {
     if (root.mirroring) return root.stop()
-    return root.start("")
+    return root.start()
   }
 
   Component.onCompleted: {
@@ -286,10 +506,12 @@ BarWidget {
     loadProcess.running = true
     root.discover()
     root.refreshNetwork()
+    root.refreshVirtualDisplay()
   }
 
   Component.onDestruction: {
     loadProcess.running = false; networkProcess.running = false; firewallLoadProcess.running = false
+    virtualStatusProcess.running = false; virtualToggleProcess.running = false
     firewallAllowProcess.running = false; firewallLookupForForgetProcess.running = false; firewallRemoveProcess.running = false
     saveProcess.running = false; clearProcess.running = false; clearRestoreProcess.running = false
     pairingCheckProcess.running = false; forgetProcess.running = false; discoverProcess.running = false; mirrorProcess.running = false
@@ -297,6 +519,7 @@ BarWidget {
 
   onBarChanged: root.injectPanel()
   onSettingsChanged: root.injectPanel()
+  onMirroringChanged: root.injectPanel()
 
   Process {
     id: loadProcess
@@ -309,6 +532,8 @@ BarWidget {
           root.selectedName = fields[0]
           root.selectedAddress = fields[1]
           root.selectedDeviceId = fields[2] || ""
+          var savedPort = fields.length >= 4 ? Number(fields[3]) : 7000
+          root.selectedPort = (savedPort > 0 && savedPort <= 65535) ? savedPort : 7000
           root.receiverAvailable = false
           root.checkPairing()
         }
@@ -338,6 +563,66 @@ BarWidget {
           ? ((fields[1] || fields[0]) + " · " + (fields[2] || fields[0]) + " · " + fields[3]) : ""
       } else root.networkDescription = ""
       networkProcess.outText = ""
+      root.injectPanel()
+    }
+  }
+
+  Process {
+    id: virtualStatusProcess
+    property string outText: ""
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: virtualStatusProcess.outText = text }
+    onExited: function(code) {
+      root.virtualDisplayActive = code === 0
+      root.virtualDisplayInfo = code === 0 ? String(virtualStatusProcess.outText).trim() : ""
+      virtualStatusProcess.outText = ""
+      root.injectPanel()
+    }
+  }
+
+  Process {
+    id: virtualToggleProcess
+    property bool targetState: false
+    property bool forExtend: false
+    property string outText: ""
+    property string errText: ""
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: virtualToggleProcess.outText = text }
+    stderr: StdioCollector { waitForEnd: true; onStreamFinished: virtualToggleProcess.errText = text }
+    onExited: function(code) {
+      var wasExtend = virtualToggleProcess.forExtend
+      var targetState = virtualToggleProcess.targetState
+      virtualToggleProcess.forExtend = false
+      if (code === 0) {
+        root.virtualDisplayActive = targetState
+        root.virtualDisplayInfo = targetState ? String(virtualToggleProcess.outText).trim() : ""
+        root.virtualDisplayError = ""
+      } else {
+        root.virtualDisplayError = String(virtualToggleProcess.errText).trim() || root.t("virtualDisplayFailed")
+        root.refreshVirtualDisplay()
+      }
+      virtualToggleProcess.outText = ""
+      virtualToggleProcess.errText = ""
+      if (wasExtend) {
+        if (code === 0 && targetState && root.pendingExtendStart && root.selectedAddress !== "") {
+          root.pendingExtendStart = false
+          var result = root.start()
+          if (result === "no-receiver" || result === "already-running" || result === "cancelling") {
+            root.extendSessionActive = false
+            root.disableVirtualDisplay()
+          }
+        } else {
+          root.pendingExtendStart = false
+          if (root.extendSessionActive) {
+            root.extendSessionActive = false
+            root.disableVirtualDisplay()
+          }
+        }
+      }
+      if (root.virtualDisablePending) {
+        root.virtualDisablePending = false
+        Qt.callLater(function() {
+          if (!virtualToggleProcess.running) root.disableVirtualDisplay()
+        })
+      }
       root.injectPanel()
     }
   }
@@ -427,9 +712,21 @@ BarWidget {
     property string errText: ""
     stderr: StdioCollector { waitForEnd: true; onStreamFinished: clearRestoreProcess.errText = text }
     onExited: function(code) {
-      if (code === 0) root.launchStream(root.pendingStartPairCode)
+      var cancelled = root.cancelLaunch
+      root.cancelLaunch = false
+      if (cancelled) {
+        clearRestoreProcess.errText = ""
+        root.injectPanel()
+        return
+      }
+      if (code === 0) root.launchStream()
       else {
         root.streamError = String(clearRestoreProcess.errText).trim() || root.t("capturePreparationFailed")
+        if (root.extendSessionActive) {
+          root.extendSessionActive = false
+          root.pendingExtendStart = false
+          root.disableVirtualDisplay()
+        }
         root.injectPanel()
       }
       clearRestoreProcess.errText = ""
@@ -470,9 +767,17 @@ BarWidget {
     onExited: function(code) {
       if (code === 0) {
         root.receivers = root.parseReceivers(discoverProcess.outText)
-        root.receiverAvailable = root.selectedAddress !== "" && root.receivers.some(function(receiver) {
-          return receiver.address === root.selectedAddress
-        })
+        var matched = null
+        for (var i = 0; i < root.receivers.length; i++) {
+          var r = root.receivers[i]
+          if (root.selectedAddress !== "" && r.address === root.selectedAddress) { matched = r; break }
+        }
+        root.receiverAvailable = matched !== null
+        if (matched && matched.port > 0 && matched.port !== root.selectedPort) {
+          root.selectedPort = matched.port
+          saveProcess.command = [root.ctlPath, "save", root.selectedName, root.selectedAddress, root.selectedDeviceId, String(root.selectedPort)]
+          saveProcess.running = true
+        }
         root.discoveryError = root.receivers.length === 0 ? root.t("noReceivers") : ""
       } else {
         root.receivers = []
@@ -487,28 +792,44 @@ BarWidget {
 
   Process {
     id: mirrorProcess
-    property string errText: ""
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: mirrorProcess.errText = text }
+    stdinEnabled: true
+    stdout: SplitParser {
+      onRead: function(line) { root.handleStreamLine(line) }
+    }
+    stderr: SplitParser {
+      onRead: function(line) { root.handleStreamLine(line) }
+    }
     onExited: function(code) {
+      mirrorProcess.environment = ({})
       var wasDeliberate = root.deliberateStop
       root.deliberateStop = false
-      if (root.queuedPairCode !== "") {
-        var codeToUse = root.queuedPairCode
-        root.queuedPairCode = ""
-        Qt.callLater(function() { root.start(codeToUse) })
-      } else if (!wasDeliberate && code !== 0) {
+      var streamedAddress = root.streamingAddress !== "" ? root.streamingAddress : root.selectedAddress
+      var ownsExtend = root.extendSessionActive
+      root.extendSessionActive = false
+      root.pendingExtendStart = false
+      root.streamingAddress = ""
+      root.pairingPromptActive = false
+      root.cancelLaunch = false
+      if (ownsExtend) root.disableVirtualDisplay()
+      if (!wasDeliberate && code !== 0) {
+        var detail = String(root.lastStreamLine).replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)? /, "").slice(0, 200)
+        var passwordRequired = /password cannot be empty|configured password/i.test(detail)
+        var credentialRequired = passwordRequired || /pin|pairing code|enter the pin/i.test(detail)
+        if (credentialRequired) {
+          root.pairingRequired = true
+          root.pairingPromptActive = true
+          root.configuredPasswordRequired = passwordRequired
+        }
         if (root.pairingAttemptInFlight) {
           root.pairingAttemptInFlight = false
           pairingCompleteTimer.stop()
-          root.setReceiverPairing(root.selectedAddress, false)
+          if (streamedAddress !== "") root.setReceiverPairing(streamedAddress, false)
           root.pairingPromptActive = true
         }
-        var lines = String(mirrorProcess.errText).trim().split("\n")
-        var detail = lines.length > 0 ? lines[lines.length - 1].replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)? /, "").slice(0, 200) : ""
         root.streamError = root.t("connectionFailed", { code: code }) + (detail !== "" ? "\n" + detail : "")
+        root.lastStreamLine = ""
         root.notify(root.t("connectionFailedTitle"), root.streamError)
       }
-      mirrorProcess.errText = ""
       root.injectPanel()
     }
   }
@@ -537,10 +858,15 @@ BarWidget {
       return "selected " + name + " (" + address + ")"
     }
     function unselect(): void { root.clearSelection() }
-    function start(): string { return root.start("") }
+    function start(): string { return root.start() }
+    function startMirror(): string { return root.startMirror() }
+    function startExtend(): string { return root.startExtend() }
     function stop(): string { return root.stop() }
     function toggle(): string { return root.toggleStream() }
     function pair(code: string): string { return root.pair(code) }
+    function virtualDisplayOn(): string { return root.enableVirtualDisplay() }
+    function virtualDisplayOff(): string { return root.disableVirtualDisplay() }
+    function virtualDisplayToggle(): string { return root.toggleVirtualDisplay() }
     function status(): string {
       if (root.mirroring) return "mirroring " + root.selectedName + " (" + root.selectedAddress + ")"
       if (root.selectedAddress !== "") return "stopped; selected " + root.selectedName + " (" + root.selectedAddress + ")"
