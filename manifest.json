@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.ne0vo1d.omarchy-airplay",
   "name": "AirPlay Mirror",
-  "version": "0.4.3",
+  "version": "0.4.5",
   "author": "Karl Løland, maintained by ne0vo1d",
   "license": "MIT",
   "description": "Discover AirPlay receivers and mirror or extend the Omarchy desktop with DoubleTake.",
@@ -113,7 +113,7 @@
         "label": "Virtual display resolution",
         "options": ["3840x2160@60", "2560x1440@60", "1920x1080@60"],
         "defaultValue": "3840x2160@60",
-        "description": "Resolution for the dedicated headless AIRPLAY monitor."
+        "description": "Resolution for the dedicated headless AirPlay virtual monitor (AIRPLAY-<hex>)."
       },
       {
         "key": "virtualDisplayScale",
@@ -121,7 +121,7 @@
         "label": "Virtual display scale",
         "options": ["2", "1.5", "1"],
         "defaultValue": "2",
-        "description": "UI scale for the dedicated AIRPLAY monitor (2 is recommended for 4K TVs)."
+        "description": "UI scale for the dedicated AirPlay virtual monitor (2 is recommended for 4K TVs)."
       }
     ]
   }

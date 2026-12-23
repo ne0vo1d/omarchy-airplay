@@ -12,11 +12,14 @@ Changes in this fork include DoubleTake 0.7 pairing, the AirPlay port and
 device-id flags, UTF-8 receiver names, stream timeout and discovery fixes, and a
 4K **Extend** mode that turns the TV into a separate second desktop. From
 version 0.4.0 the plugin uses its own ID, `io.github.ne0vo1d.omarchy-airplay`.
-Version 0.4.3 locks DoubleTake credential updates, delivers PINs on stdin
-instead of process environment, and redacts secrets from stream error UI, on
-top of the 0.4.2 ownership-marker and input-validation work. If you installed
-ETroll's original, see [Moving from ETroll's original](#moving-from-etrolls-original)
-before installing.
+Version 0.4.5 hardens virtual-output ownership further (claim-before-create,
+runtime lock, bounded hyprctl capture, private state dirs) on top of 0.4.4's
+unique `AIRPLAY-<8 hex>` headless names that stop Hyprland monitor-ID reuse
+from retargeting ownership. Earlier 0.4.x work locks DoubleTake credential
+updates, delivers PINs on stdin instead of process environment, redacts
+secrets from stream error UI, and adds the ownership marker plus input
+validation. If you installed ETroll's original, see
+[Moving from ETroll's original](#moving-from-etrolls-original) before installing.
 
 Companion receiver plugin:
 [ne0vo1d/omarchy-airplay-mirror](https://github.com/ne0vo1d/omarchy-airplay-mirror)
@@ -33,8 +36,8 @@ lets you pair, start, stop, or forget a receiver from the Omarchy bar.
 
 - Discovers AirPlay receivers through mDNS/Avahi.
 - Starts and stops desktop mirroring from the bar.
-- Extends the desktop onto a headless 4K **AIRPLAY** monitor, so the TV becomes
-  a separate display instead of a copy of your screen.
+- Extends the desktop onto a headless 4K virtual monitor (`AIRPLAY-<hex>`), so
+  the TV becomes a separate display instead of a copy of your screen.
 - Pairs new receivers with the PIN displayed by the receiver.
 - Lets you select, unselect, and forget individual receivers.
 - Shows the Wayland screen/window/region picker for every new session by
@@ -103,8 +106,10 @@ systemctl is-active avahi-daemon
 
 ### Extend mode and the screen picker
 
-Extend creates a headless **AIRPLAY** output and asks the Hyprland portal's
-screen picker to capture it. The stock
+Extend creates a headless output with a unique name (`AIRPLAY-` plus eight
+hex digits from `secrets.token_hex`) and asks the Hyprland portal's screen
+picker to capture it. The panel shows the exact output name in the virtual
+display banner so you can select that entry in the share dialog. The stock
 [hyprland-preview-share-picker](https://github.com/WhySoBad/hyprland-preview-share-picker)
 crashes on headless outputs, so Extend cannot start with it. A fix is proposed
 upstream in
@@ -215,12 +220,13 @@ Click the AirPlay icon in the bar to open or close the receiver list. Click a
 receiver row to select it; click that row again to clear the selection.
 
 Each receiver row has two one-click actions. The screen icon starts regular
-mirroring to that receiver. The extend icon creates the configured headless 4K
-**AIRPLAY** monitor and then starts DoubleTake so the TV becomes a separate
-extended desktop. Stop ends the session. If the session created the AIRPLAY
-monitor, stopping also removes it, so no ghost display is left behind. A
-pre-existing or stale-marker output already named AIRPLAY is left alone
-(reported, not reconfigured or removed).
+mirroring to that receiver. The extend icon creates a dedicated headless 4K
+virtual monitor with a unique `AIRPLAY-<hex>` name and then starts DoubleTake
+so the TV becomes a separate extended desktop. Stop ends the session. If the
+session created that virtual monitor, stopping also removes it, so no ghost
+display is left behind. A leftover plain `AIRPLAY` output from older plugin
+versions is never reconfigured or removed; the helper prints how to delete it
+manually with `hyprctl output remove AIRPLAY` if one is still present.
 
 For a new receiver, start either action once. The PIN field appears at the top
 of the panel as soon as the receiver shows its PIN. Enter the four digits and
@@ -321,11 +327,17 @@ files with private permissions (no group/other bits); writers create them
 mode `0600` under umask `077`. Stream output is forwarded with a per-line
 length cap so the shell's delimiter parser cannot retain an unbounded
 unterminated line. Extend records a private JSON ownership marker under
-`$XDG_RUNTIME_DIR` with `HYPRLAND_INSTANCE_SIGNATURE` and the created
-output's monitor id (plus serial/description when present). Stop and extend
-re-read live monitors and only touch the output when the signature and
-identity still match; stale markers are cleared and left alone. Missing
-`HYPRLAND_INSTANCE_SIGNATURE` refuses ownership claims. Receiver addresses,
+`$XDG_RUNTIME_DIR` with the exact unique output name,
+`HYPRLAND_INSTANCE_SIGNATURE`, and the monitor id (diagnostics only). The
+marker is claimed before `hyprctl output create`, under an exclusive flock,
+so a crash cannot leave an untracked orphan and concurrent ctl calls cannot
+race. Stop and extend only reconfigure or remove an output whose exact unique
+name is in a marker for the current signature and which currently exists;
+they never touch any other output, including a plain `AIRPLAY` from older
+versions. Legacy or fixed-name markers are treated as stale and cleared.
+Missing or malformed `HYPRLAND_INSTANCE_SIGNATURE` refuses ownership claims.
+hyprctl/ip helper output is size-capped; state directories must be user-owned
+with mode `0700`. Receiver addresses,
 device ids, port ranges, VAAPI driver names, and the DoubleTake path are
 validated before stream or `pkexec`/`ufw` use. Credential file updates take an
 exclusive flock on a private lock file then write atomically. Pairing PINs and
