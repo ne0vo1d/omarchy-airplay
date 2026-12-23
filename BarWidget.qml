@@ -473,7 +473,10 @@ BarWidget {
   }
 
   function handleStreamLine(line) {
+    // Defensive cap: SplitParser has no max line length; the stream helper
+    // already bounds lines, but truncate here too if a long chunk arrives.
     var text = String(line || "")
+    if (text.length > 4096) text = text.slice(0, 4096)
     if (text.trim() !== "") root.lastStreamLine = text.trim()
     var lower = text.toLowerCase()
     if (lower.indexOf("enter the pin") >= 0 && !root.pairingPromptActive) {
