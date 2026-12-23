@@ -8,6 +8,13 @@ is actively maintained by [ne0vo1d](https://github.com/ne0vo1d). It is based on
 [ETroll/omarchy-airplay](https://github.com/ETroll/omarchy-airplay) (MIT), with
 upstream fixes and features integrated here while that repository is inactive.
 
+Changes in this fork include DoubleTake 0.7 pairing, the AirPlay port and
+device-id flags, UTF-8 receiver names, stream timeout and discovery fixes, and a
+4K **Extend** mode that turns the TV into a separate second desktop. From
+version 0.4.0 the plugin uses its own ID, `io.github.ne0vo1d.omarchy-airplay`.
+If you installed ETroll's original, see
+[Moving from ETroll's original](#moving-from-etrolls-original) before installing.
+
 Companion receiver plugin:
 [ne0vo1d/omarchy-airplay-mirror](https://github.com/ne0vo1d/omarchy-airplay-mirror)
 (Omarchy as an AirPlay receiver, built on UxPlay). Tested once with an iPhone
@@ -17,12 +24,14 @@ It is designed for Apple TV and compatible AirPlay receivers on the local
 network. The plugin discovers receivers, keeps a chosen receiver handy, and
 lets you pair, start, stop, or forget a receiver from the Omarchy bar.
 
-![AirPlay Mirror receiver list](preview.png)
+![The mirrored desktop and the AirPlay Mirror panel on a TV](preview.jpg)
 
 ## Features
 
 - Discovers AirPlay receivers through mDNS/Avahi.
 - Starts and stops desktop mirroring from the bar.
+- Extends the desktop onto a headless 4K **AIRPLAY** monitor, so the TV becomes
+  a separate display instead of a copy of your screen.
 - Pairs new receivers with the PIN displayed by the receiver.
 - Lets you select, unselect, and forget individual receivers.
 - Shows the Wayland screen/window/region picker for every new session by
@@ -30,16 +39,19 @@ lets you pair, start, stop, or forget a receiver from the Omarchy bar.
 - Supports configurable codec, encoder, FPS, latency, audio, and UDP port
   range settings.
 - Includes English text and Norwegian Bokmål/Nynorsk locale support.
-- Exposes `io.github.etroll.omarchy-airplay` IPC commands for keybindings and scripts.
+- Exposes `io.github.ne0vo1d.omarchy-airplay` IPC commands for keybindings and scripts.
 
 ## Requirements
 
 This is an Omarchy/Arch Linux plugin. It needs:
 
-- Omarchy with a plugin-capable `omarchy-shell`.
+- Omarchy 4.5 or newer (tested on Omarchy 4.6) with a plugin-capable
+  `omarchy-shell`.
 - A working Wayland capture portal. Omarchy normally provides PipeWire and
   `xdg-desktop-portal-hyprland`.
-- [DoubleTake](https://github.com/omarroth/doubletake), the AirPlay sender.
+- [DoubleTake](https://github.com/omarroth/doubletake) 0.7 or newer, the
+  AirPlay sender. Older DoubleTake releases use a different pairing flow and
+  are not supported.
 - Avahi for receiver discovery, including the `avahi-daemon` service.
 - `jq`, used only to inspect and safely remove an individual saved pairing.
 - Python 3 (provided by a standard Omarchy/Arch installation) for bounded,
@@ -70,6 +82,8 @@ yay -S --needed doubletake
 `doubletake-git` is an alternative for users who specifically need the newest
 upstream changes. Do not install it together with `doubletake`.
 
+Check the installed DoubleTake version with `doubletake --version`.
+
 Enable receiver discovery:
 
 ```sh
@@ -83,6 +97,25 @@ command -v doubletake
 command -v avahi-browse
 systemctl is-active avahi-daemon
 ```
+
+### Extend mode and the screen picker
+
+Extend creates a headless **AIRPLAY** output and asks the Hyprland portal's
+screen picker to capture it. The stock
+[hyprland-preview-share-picker](https://github.com/WhySoBad/hyprland-preview-share-picker)
+crashes on headless outputs, so Extend cannot start with it. A fix is proposed
+upstream in
+[WhySoBad/hyprland-preview-share-picker#41](https://github.com/WhySoBad/hyprland-preview-share-picker/pull/41).
+Until that is merged and packaged, build the patched picker and point
+`~/.config/hypr/xdph.conf` at it:
+
+```ini
+screencopy {
+    custom_picker_binary = /home/USER/.local/bin/hyprland-preview-share-picker-patched
+}
+```
+
+Regular mirroring does not need the patched picker.
 
 ### Firewall
 
@@ -106,11 +139,11 @@ networks.
 
 ### From GitHub
 
-After this repository has been published, install the plugin with Omarchy:
+Install the plugin with Omarchy:
 
 ```sh
-omarchy plugin add https://github.com/ETroll/omarchy-airplay.git --enable
-omarchy bar move io.github.etroll.omarchy-airplay --section right
+omarchy plugin add https://github.com/ne0vo1d/omarchy-airplay.git --enable
+omarchy bar move io.github.ne0vo1d.omarchy-airplay --section right
 ```
 
 The first command installs a user-owned copy below
@@ -123,17 +156,50 @@ or with the marketplace-provided install command. The marketplace listing
 points to the same public GitHub repository; it does not host a separate copy
 of the plugin.
 
+### Moving from ETroll's original
+
+ETroll's original plugin uses the ID `io.github.etroll.omarchy-airplay`. This
+fork now uses `io.github.ne0vo1d.omarchy-airplay`, so Omarchy treats them as two
+different plugins. If you have the original (or an earlier build of this fork)
+installed:
+
+1. Stop any active mirror.
+2. Remove the old plugin:
+
+   ```sh
+   omarchy plugin remove io.github.etroll.omarchy-airplay
+   ```
+
+   If it was linked in as a development checkout, disable it with
+   `omarchy plugin disable io.github.etroll.omarchy-airplay` and delete the link
+   `~/.config/omarchy/plugins/io.github.etroll.omarchy-airplay` instead.
+3. Install this fork:
+
+   ```sh
+   omarchy plugin add https://github.com/ne0vo1d/omarchy-airplay.git --enable
+   ```
+
+Your selected receiver, saved pairings and any firewall rules the plugin
+created are kept. They live in `~/.config/omarchy-airplay/` and
+`~/.config/doubletake/credentials.json`, which are not tied to the plugin ID.
+
+Widget settings (codec, encoder, FPS and so on) are stored in the bar entry in
+`~/.config/omarchy/shell.json` under the plugin ID. If you changed any from the
+defaults, set them again in the widget settings after switching. Keybindings or
+scripts that call `omarchy-shell io.github.etroll.omarchy-airplay ...` need the
+new ID.
+
 ### Development checkout
 
 For local development, clone the repository and link it into your user plugin
 directory:
 
 ```sh
-git clone https://github.com/ETroll/omarchy-airplay.git
+git clone https://github.com/ne0vo1d/omarchy-airplay.git
 cd omarchy-airplay
-ln -s "$PWD" ~/.config/omarchy/plugins/io.github.etroll.omarchy-airplay
+ln -s "$PWD" ~/.config/omarchy/plugins/io.github.ne0vo1d.omarchy-airplay
 omarchy-shell shell rescanPlugins
-omarchy bar move io.github.etroll.omarchy-airplay --section right
+omarchy bar move io.github.ne0vo1d.omarchy-airplay --section right
 ```
 
 Saved changes under `~/.config/omarchy/plugins/` normally reload
@@ -179,14 +245,14 @@ systems, explicitly selecting the working encoder can be more reliable than
 Useful IPC calls:
 
 ```sh
-omarchy-shell io.github.etroll.omarchy-airplay status
-omarchy-shell io.github.etroll.omarchy-airplay toggle
-omarchy-shell io.github.etroll.omarchy-airplay discover
-omarchy-shell io.github.etroll.omarchy-airplay select "Living Room" 192.168.1.50 AA:BB:CC:DD:EE:FF
-omarchy-shell io.github.etroll.omarchy-airplay unselect
-omarchy-shell io.github.etroll.omarchy-airplay startMirror
-omarchy-shell io.github.etroll.omarchy-airplay startExtend
-omarchy-shell io.github.etroll.omarchy-airplay stop
+omarchy-shell io.github.ne0vo1d.omarchy-airplay status
+omarchy-shell io.github.ne0vo1d.omarchy-airplay toggle
+omarchy-shell io.github.ne0vo1d.omarchy-airplay discover
+omarchy-shell io.github.ne0vo1d.omarchy-airplay select "Living Room" 192.168.1.50 AA:BB:CC:DD:EE:FF
+omarchy-shell io.github.ne0vo1d.omarchy-airplay unselect
+omarchy-shell io.github.ne0vo1d.omarchy-airplay startMirror
+omarchy-shell io.github.ne0vo1d.omarchy-airplay startExtend
+omarchy-shell io.github.ne0vo1d.omarchy-airplay stop
 ```
 
 ## Troubleshooting
@@ -218,8 +284,8 @@ receiver** for the selected receiver and retry.
 ### Inspect plugin validation and logs
 
 ```sh
-omarchy plugin validate ~/.config/omarchy/plugins/io.github.etroll.omarchy-airplay
-omarchy plugin list --json | jq '.[] | select(.id == "io.github.etroll.omarchy-airplay")'
+omarchy plugin validate ~/.config/omarchy/plugins/io.github.ne0vo1d.omarchy-airplay
+omarchy plugin list --json | jq '.[] | select(.id == "io.github.ne0vo1d.omarchy-airplay")'
 qs log -p "$OMARCHY_PATH/shell" --tail 100
 ```
 
@@ -228,7 +294,7 @@ qs log -p "$OMARCHY_PATH/shell" --tail 100
 Stop any active mirror, then remove the plugin by its manifest ID:
 
 ```sh
-omarchy plugin remove io.github.etroll.omarchy-airplay
+omarchy plugin remove io.github.ne0vo1d.omarchy-airplay
 ```
 
 This removes only the installed plugin copy. It does not uninstall DoubleTake,
