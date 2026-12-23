@@ -6,16 +6,26 @@ MAX=65536; NAMES=96; IDS=re.compile(r"^[0-9A-Fa-f:]{2,64}$"); CREDS_LOCK=".crede
 # a fixed "AIRPLAY" name is not a stable ownership key within one compositor.
 VIRTUAL_NAME_RE=re.compile(r"^AIRPLAY-[0-9a-f]{8}$"); LEGACY_VIRTUAL_NAME="AIRPLAY"
 LEGACY_REMOVE_HINT="To remove a leftover legacy AIRPLAY output manually: hyprctl output remove AIRPLAY"
+VIRTUAL_LOCK=".virtual-output.lock"; HIS_RE=re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+HYPR_OUT_MAX=262144; IP_OUT_MAX=16384; PORT_RANGE_RE=re.compile(r"^(\d{1,5})-(\d{1,5})$")
 def die(s,c=2): print(s,file=sys.stderr); raise SystemExit(c)
+def dir_ok(fd,private=True):
+ # private=True: no group/other bits (plugin state dirs). private=False: user-
+ # owned directory that is not world-writable (allows normal ~/.config 0755).
+ x=os.fstat(fd)
+ if x.st_uid!=os.getuid() or not stat.S_ISDIR(x.st_mode): return False
+ if private: return not (x.st_mode&0o077)
+ return not (x.st_mode&0o002)
 def dfd(name,create=False):
  base=os.environ.get("XDG_CONFIG_HOME",os.path.expanduser("~/.config"))
  b=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
  try:
+  if not dir_ok(b,private=False): die("Unsafe state directory")
   if create:
    try: os.mkdir(name,0o700,dir_fd=b)
    except FileExistsError: pass
-  d=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=b); x=os.fstat(d)
-  if x.st_uid!=os.getuid() or not stat.S_ISDIR(x.st_mode) or x.st_mode&0o022: os.close(d); die("Unsafe state directory")
+  d=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=b)
+  if not dir_ok(d,private=True): os.close(d); die("Unsafe state directory")
   return d
  finally: os.close(b)
 def read(d,n,limit=MAX):
@@ -78,21 +88,29 @@ def update_credentials(mutator,create=False):
  finally:
   os.close(lf); os.close(d)
  return True
+def discovery_stop(p,code,msg):
+ try: os.killpg(p.pid,9)
+ except ProcessLookupError: pass
+ try: p.wait(2)
+ except Exception: pass
+ die(msg,code)
 def discovery():
  try:p=subprocess.Popen(["avahi-browse","--resolve","--terminate","--parsable","_airplay._tcp"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
  except FileNotFoundError:die("avahi-browse is required",127)
  out=bytearray();s=selectors.DefaultSelector();s.register(p.stdout,selectors.EVENT_READ);deadline=time.monotonic()+8
  while p.poll() is None:
-  if time.monotonic()>deadline:os.killpg(p.pid,9);die("AirPlay discovery timed out",124)
+  if time.monotonic()>deadline: discovery_stop(p,124,"AirPlay discovery timed out")
   for k,_ in s.select(.2):
    z=os.read(k.fileobj.fileno(),4096);out.extend(z)
-   if len(out)>MAX:os.killpg(p.pid,9);die("AirPlay discovery output exceeded limit",125)
+   if len(out)>MAX: discovery_stop(p,125,"AirPlay discovery output exceeded limit")
  while True:
   z=os.read(p.stdout.fileno(),4096)
   if not z:break
   out.extend(z)
-  if len(out)>MAX:die("AirPlay discovery output exceeded limit",125)
- if p.returncode:die("AirPlay discovery failed",p.returncode)
+  if len(out)>MAX: discovery_stop(p,125,"AirPlay discovery output exceeded limit")
+ try: p.wait(1)
+ except Exception: pass
+ if p.returncode: die("AirPlay discovery failed",p.returncode)
  seen=set(); c=creds()
  for line in out.decode("utf-8","surrogateescape").splitlines():
   f=line.split(";")
@@ -105,6 +123,14 @@ def discovery():
   m=re.search(r"(?:^|[\s\",])deviceid=([0-9A-Fa-f:]+)",f[9]); i=m.group(1) if m and IDS.fullmatch(m.group(1)) else ""
   print(f"{name}\t{a}\t{i}\t{int(i in c)}\t{port}");seen.add(a)
   if len(seen)==32:return
+def port_range_ok(s):
+ m=PORT_RANGE_RE.fullmatch(s or "")
+ return bool(m and 0<int(m.group(1))<=int(m.group(2))<=65535)
+def firewall_row_ok(parts):
+ if len(parts)<3 or not IDS.fullmatch(parts[0]): return False
+ try: ipaddress.IPv4Address(parts[1])
+ except ValueError: return False
+ return port_range_ok(parts[2])
 def firewall(q,a):
  if not a or not IDS.fullmatch(a[0]):die("Invalid device ID")
  try:d=dfd("omarchy-airplay",q=="firewall-save")
@@ -113,22 +139,91 @@ def firewall(q,a):
   old=(read(d,"firewall.tsv",4096) or b"").decode("utf-8","strict").splitlines()
   if q=="firewall-load":
    for line in old:
-    if line.split("\t",1)[0]==a[0]:print(line);return
+    parts=line.split("\t")
+    if parts and parts[0]==a[0]:
+     if not firewall_row_ok(parts): die("Invalid firewall.tsv row")
+     print("\t".join(parts[:3]));return
    raise SystemExit(1)
-  rows=[x for x in old if x.split("\t",1)[0]!=a[0]]
+  rows=[]
+  for x in old:
+   parts=x.split("\t")
+   if not parts or parts[0]==a[0]: continue
+   if firewall_row_ok(parts): rows.append("\t".join(parts[:3]))
   if q=="firewall-save":
    if len(a)!=3:die("Invalid firewall rule")
-   addr=str(ipaddress.IPv4Address(a[1])); m=re.fullmatch(r"(\d{1,5})-(\d{1,5})",a[2])
-   if not m or not (0<int(m.group(1))<=int(m.group(2))<=65535):die("Invalid UDP port range")
+   addr=str(ipaddress.IPv4Address(a[1]))
+   if not port_range_ok(a[2]): die("Invalid UDP port range")
    rows.append("\t".join((a[0],addr,a[2])))
   write(d,"firewall.tsv",("\n".join(rows)+("\n" if rows else "")).encode())
  finally:os.close(d)
+def run_cmd(cmd,timeout=4,limit=HYPR_OUT_MAX):
+ # Bounded stdout/stderr capture with process-group cleanup on timeout or flood.
+ try: p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+ except FileNotFoundError: return None
+ out=bytearray(); err=bytearray(); sel=selectors.DefaultSelector()
+ sel.register(p.stdout,selectors.EVENT_READ,out); sel.register(p.stderr,selectors.EVENT_READ,err)
+ deadline=time.monotonic()+timeout
+ try:
+  while True:
+   if time.monotonic()>deadline:
+    try: os.killpg(p.pid,9)
+    except ProcessLookupError: pass
+    try: p.wait(2)
+    except Exception: pass
+    return None
+   events=sel.select(.2)
+   for key,_ in events:
+    z=os.read(key.fileobj.fileno(),4096)
+    if not z:
+     try: sel.unregister(key.fileobj)
+     except Exception: pass
+     continue
+    key.data.extend(z)
+    if len(key.data)>limit:
+     try: os.killpg(p.pid,9)
+     except ProcessLookupError: pass
+     try: p.wait(2)
+     except Exception: pass
+     return None
+   alive=p.poll() is None
+   if not alive and not sel.get_map(): break
+   if not alive and not events:
+    # Drain any last readable bytes, then finish.
+    more=False
+    for key,_ in sel.select(0):
+     more=True
+     z=os.read(key.fileobj.fileno(),4096)
+     if not z:
+      try: sel.unregister(key.fileobj)
+      except Exception: pass
+      continue
+     key.data.extend(z)
+     if len(key.data)>limit:
+      try: os.killpg(p.pid,9)
+      except ProcessLookupError: pass
+      try: p.wait(2)
+      except Exception: pass
+      return None
+    if not more: break
+  try: p.wait(1)
+  except Exception: pass
+  if p.returncode is None: return None
+  return p.returncode, bytes(out), bytes(err)
+ finally:
+  for fd in (p.stdout,p.stderr):
+   try: sel.unregister(fd)
+   except Exception: pass
 def network():
- try:r=subprocess.run(["ip","-4","route","show","default"],capture_output=True,text=True,timeout=3).stdout.split()
- except (subprocess.TimeoutExpired,FileNotFoundError):raise SystemExit(1)
- if "dev" not in r:raise SystemExit(1)
- dev=r[r.index("dev")+1]; ip=subprocess.run(["ip","-o","-4","addr","show","dev",dev,"scope","global"],capture_output=True,text=True,timeout=3).stdout.split()
- print("\t".join((clean(dev,32),"","",next((x for x in ip if "/" in x),""),"")))
+ route=run_cmd(["ip","-4","route","show","default"],timeout=3,limit=IP_OUT_MAX)
+ if not route or route[0]!=0: raise SystemExit(1)
+ r=route[1].decode("utf-8","replace").split()
+ if "dev" not in r: raise SystemExit(1)
+ dev=r[r.index("dev")+1]
+ if not re.fullmatch(r"[A-Za-z0-9._:-]{1,32}",dev or ""): raise SystemExit(1)
+ addr=run_cmd(["ip","-o","-4","addr","show","dev",dev,"scope","global"],timeout=3,limit=IP_OUT_MAX)
+ if not addr or addr[0]!=0: raise SystemExit(1)
+ ip=addr[1].decode("utf-8","replace").split()
+ cidr=next((x for x in ip if "/" in x),""); print("\t".join((clean(dev,32),"","",clean(cidr,64),"")))
 MARKER_MAX=4096
 def rdfd(create=False):
  base=os.environ.get("XDG_RUNTIME_DIR")
@@ -136,21 +231,44 @@ def rdfd(create=False):
  try: b=os.open(base,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
  except FileNotFoundError: return None
  try:
+  # XDG_RUNTIME_DIR must be private; the plugin subdir likewise.
+  if not dir_ok(b,private=True): die("Unsafe runtime state directory")
   if create:
    try: os.mkdir("omarchy-airplay",0o700,dir_fd=b)
    except FileExistsError: pass
   try: d=os.open("omarchy-airplay",os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=b)
   except FileNotFoundError: return None
-  x=os.fstat(d)
-  if x.st_uid!=os.getuid() or not stat.S_ISDIR(x.st_mode) or x.st_mode&0o022: os.close(d); die("Unsafe runtime state directory")
+  if not dir_ok(d,private=True): os.close(d); die("Unsafe runtime state directory")
   return d
  finally: os.close(b)
 def hyprland_signature():
- return os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
+ s=os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
+ return s if HIS_RE.fullmatch(s) else ""
 def virtual_name_ok(name):
  return isinstance(name,str) and VIRTUAL_NAME_RE.fullmatch(name) is not None
 def new_virtual_name():
  return f"AIRPLAY-{secrets.token_hex(4)}"
+def virtual_lock(create=True):
+ # Exclusive flock so concurrent ctl virtual-* cannot race marker claim/create.
+ d=rdfd(create)
+ if d is None: return None,None
+ old=os.umask(0o077)
+ try: lf=os.open(VIRTUAL_LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600,dir_fd=d)
+ finally: os.umask(old)
+ try:
+  x=os.fstat(lf)
+  if not stat.S_ISREG(x.st_mode) or x.st_uid!=os.getuid() or x.st_mode&0o077:
+   os.close(lf); os.close(d); die("Refusing insecure virtual-output lock file")
+  fcntl.flock(lf,fcntl.LOCK_EX)
+  return d,lf
+ except Exception:
+  os.close(lf); os.close(d); raise
+def virtual_unlock(d,lf):
+ if lf is not None:
+  try: fcntl.flock(lf,fcntl.LOCK_UN)
+  except Exception: pass
+  os.close(lf)
+ if d is not None: os.close(d)
 def virtual_marker_clear():
  d=rdfd(False)
  if d is None: return
@@ -172,20 +290,22 @@ def virtual_marker_load():
    return {"stale":True,"legacy":True}
   if not isinstance(v,dict) or not virtual_name_ok(v.get("name")):
    return {"stale":True,"legacy":isinstance(v,dict) and v.get("name")==LEGACY_VIRTUAL_NAME}
-  if not isinstance(v.get("signature"),str) or not v.get("signature"):
+  sig=v.get("signature")
+  if not isinstance(sig,str) or not HIS_RE.fullmatch(sig):
+   return {"stale":True}
+  if "id" in v and v["id"] is not None and not isinstance(v["id"],int):
    return {"stale":True}
   return v
  finally: os.close(d)
 def virtual_monitors():
- try: r=subprocess.run(["hyprctl","-j","monitors","all"],capture_output=True,text=True,timeout=4)
- except (subprocess.TimeoutExpired,FileNotFoundError): return None
- if r.returncode!=0: return None
- try: mons=json.loads(r.stdout)
- except json.JSONDecodeError: return None
+ r=run_cmd(["hyprctl","-j","monitors","all"],timeout=4,limit=HYPR_OUT_MAX)
+ if not r or r[0]!=0: return None
+ try: mons=json.loads(r[1].decode("utf-8"))
+ except (UnicodeDecodeError,json.JSONDecodeError): return None
  return mons if isinstance(mons,list) else None
 def virtual_find_named(name):
  # Lookup by exact name without format checks (used for legacy hints only).
- if not isinstance(name,str) or not name: return None
+ if not isinstance(name,str) or not name or len(name)>64: return None
  mons=virtual_monitors()
  if mons is None: return None
  for m in mons:
@@ -194,7 +314,10 @@ def virtual_find_named(name):
 def virtual_find(name):
  # Only ever operate on plugin-owned unique names; never plain AIRPLAY.
  if not virtual_name_ok(name): return None
- return virtual_find_named(name)
+ live=virtual_find_named(name)
+ # Re-validate the name echoed back from hyprctl JSON before using it.
+ if live is not None and not virtual_name_ok(live.get("name")): return None
+ return live
 def virtual_wait(name,attempts=10,delay=0.05):
  for _ in range(attempts):
   m=virtual_find(name)
@@ -231,69 +354,105 @@ def virtual_owned_monitor():
  if live is None:
   virtual_marker_clear(); return None
  return live
-def virtual_marker_write(mon):
+def virtual_marker_write(mon=None,name=None):
+ # Claim ownership by unique name (+ optional live id). Call with name alone
+ # before create so a crash still leaves a reclaimable marker.
  sig=hyprland_signature()
  if not sig: die("HYPRLAND_INSTANCE_SIGNATURE is required to claim virtual output ownership",1)
- name=mon.get("name") if isinstance(mon,dict) else None
- if not virtual_name_ok(name) or "id" not in mon:
+ if mon is not None:
+  if not isinstance(mon,dict): die("Virtual output identity is unavailable",1)
+  name=mon.get("name")
+  if not virtual_name_ok(name): die("Virtual output identity is unavailable",1)
+  payload={"name":name,"signature":sig}
+  if "id" in mon and mon["id"] is not None:
+   if not isinstance(mon["id"],int): die("Virtual output identity is unavailable",1)
+   payload["id"]=mon["id"]
+ elif virtual_name_ok(name):
+  payload={"name":name,"signature":sig}
+ else:
   die("Virtual output identity is unavailable",1)
- payload={
-  "name":name,
-  "signature":sig,
-  "id":mon.get("id"),
- }
  d=rdfd(True)
  if d is None: die("XDG_RUNTIME_DIR is required to track the virtual output",1)
  try: write(d,"virtual-output",json.dumps(payload,separators=(",",":")).encode())
  finally: os.close(d)
 def virtual_fmt(m):
  name=m.get("name") or "?"
- w=int(m.get("width",0)); h=int(m.get("height",0)); hz=round(float(m.get("refreshRate",60))); sc=m.get("scale",1)
- sc_s=str(int(sc)) if float(sc).is_integer() else str(sc)
+ if not virtual_name_ok(name): name="?"
+ w=int(m.get("width",0) or 0); h=int(m.get("height",0) or 0)
+ try: hz=round(float(m.get("refreshRate",60) or 60))
+ except (TypeError,ValueError): hz=60
+ sc=m.get("scale",1)
+ try: sc_f=float(sc)
+ except (TypeError,ValueError): sc_f=1.0
+ sc_s=str(int(sc_f)) if sc_f.is_integer() else str(sc_f)
  return f"{name} · {w}x{h}@{hz} · scale {sc_s}"
 def virtual_legacy_hint():
  if virtual_find_named(LEGACY_VIRTUAL_NAME) is not None:
   print(LEGACY_REMOVE_HINT,file=sys.stderr)
+def virtual_remove_named(name):
+ if not virtual_name_ok(name): return False
+ r=run_cmd(["hyprctl","output","remove",name],timeout=4,limit=65536)
+ return bool(r and r[0]==0)
 def virtual_display(q,a):
- if q=="virtual-status":
+ # Serialize all virtual-* mutations against the runtime lock.
+ d,lf=virtual_lock(create=(q!="virtual-status"))
+ if d is None and q!="virtual-status":
+  die("XDG_RUNTIME_DIR is required to track the virtual output",1)
+ if q=="virtual-status" and d is None:
+  # Status with no runtime dir: treat as inactive.
+  if lf is None and d is None: raise SystemExit(1)
+ try:
+  if q=="virtual-status":
+   m=virtual_owned_monitor()
+   if not m: raise SystemExit(1)
+   print(virtual_fmt(m)); return
+  if q=="virtual-off":
+   m=virtual_owned_monitor()
+   if m:
+    name=m["name"]
+    if not virtual_remove_named(name):
+     die(clean(f"Failed to remove {name} output",160),1)
+   else:
+    # Never touch a plain AIRPLAY left by older versions; only hint how.
+    virtual_legacy_hint()
+   virtual_marker_clear()
+   return
+  mode=a[0] if len(a)>=1 else "3840x2160@60"
+  scale=a[1] if len(a)>=2 else "2"
+  if not re.fullmatch(r"\d{3,4}x\d{3,4}@\d{2,3}",mode): die("Invalid virtual display mode")
+  if not re.fullmatch(r"(?:1|1\.5|2)",scale): die("Invalid virtual display scale")
   m=virtual_owned_monitor()
-  if not m: raise SystemExit(1)
-  print(virtual_fmt(m)); return
- if q=="virtual-off":
-  m=virtual_owned_monitor()
-  if m:
-   name=m["name"]
-   r=subprocess.run(["hyprctl","output","remove",name],capture_output=True,text=True,timeout=4)
-   if r.returncode!=0: die(clean(r.stderr or r.stdout or f"Failed to remove {name} output",160),1)
-  else:
-   # Never touch a plain AIRPLAY left by older versions; only hint how.
+  if not m:
+   if not hyprland_signature(): die("HYPRLAND_INSTANCE_SIGNATURE is required to claim virtual output ownership",1)
+   # Leave any leftover legacy AIRPLAY alone; create a fresh unique name.
    virtual_legacy_hint()
-  virtual_marker_clear()
-  return
- mode=a[0] if len(a)>=1 else "3840x2160@60"
- scale=a[1] if len(a)>=2 else "2"
- if not re.fullmatch(r"\d{3,4}x\d{3,4}@\d{2,3}",mode): die("Invalid virtual display mode")
- if not re.fullmatch(r"(?:1|1\.5|2)",scale): die("Invalid virtual display scale")
- m=virtual_owned_monitor()
- if not m:
-  if not hyprland_signature(): die("HYPRLAND_INSTANCE_SIGNATURE is required to claim virtual output ownership",1)
-  # Leave any leftover legacy AIRPLAY alone; create a fresh unique name.
-  virtual_legacy_hint()
-  name=new_virtual_name()
-  r=subprocess.run(["hyprctl","output","create","headless",name],capture_output=True,text=True,timeout=4)
-  if r.returncode!=0: die(clean(r.stderr or r.stdout or f"Failed to create {name} output",160),1)
-  m=virtual_wait(name)
-  if not m: die(f"{name} output did not appear after create",1)
-  virtual_marker_write(m)
- else:
-  name=m["name"]
- if not virtual_name_ok(name): die("Refusing to configure an invalid virtual output name",1)
- expr=f'hl.monitor({{ output = "{name}", mode = "{mode}", position = "auto", scale = {scale} }})'
- r=subprocess.run(["hyprctl","eval",expr],capture_output=True,text=True,timeout=4)
- if r.returncode!=0: die(clean(r.stderr or r.stdout or f"Failed to configure {name} output",160),1)
- time.sleep(0.5)
- m=virtual_find(name)
- print(virtual_fmt(m) if m else f"{name} · {mode} · scale {scale}")
+   name=new_virtual_name()
+   # Claim the unique name in the marker *before* create so a crash cannot
+   # leave an untracked orphan that a later stop would refuse to touch.
+   virtual_marker_write(name=name)
+   r=run_cmd(["hyprctl","output","create","headless",name],timeout=4,limit=65536)
+   if not r or r[0]!=0:
+    virtual_marker_clear()
+    err=(r[2] if r else b"")+(r[1] if r else b"")
+    die(clean(err.decode("utf-8","replace") or f"Failed to create {name} output",160),1)
+   m=virtual_wait(name)
+   if not m:
+    virtual_remove_named(name); virtual_marker_clear()
+    die(f"{name} output did not appear after create",1)
+   virtual_marker_write(m)
+  else:
+   name=m["name"]
+  if not virtual_name_ok(name): die("Refusing to configure an invalid virtual output name",1)
+  expr=f'hl.monitor({{ output = "{name}", mode = "{mode}", position = "auto", scale = {scale} }})'
+  r=run_cmd(["hyprctl","eval",expr],timeout=4,limit=65536)
+  if not r or r[0]!=0:
+   err=(r[2] if r else b"")+(r[1] if r else b"")
+   die(clean(err.decode("utf-8","replace") or f"Failed to configure {name} output",160),1)
+  time.sleep(0.5)
+  m=virtual_find(name)
+  print(virtual_fmt(m) if m else f"{name} · {mode} · scale {scale}")
+ finally:
+  virtual_unlock(d,lf)
 def main():
  if len(sys.argv)<2:die("Missing command")
  q,a=sys.argv[1],sys.argv[2:]

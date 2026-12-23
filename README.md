@@ -12,13 +12,14 @@ Changes in this fork include DoubleTake 0.7 pairing, the AirPlay port and
 device-id flags, UTF-8 receiver names, stream timeout and discovery fixes, and a
 4K **Extend** mode that turns the TV into a separate second desktop. From
 version 0.4.0 the plugin uses its own ID, `io.github.ne0vo1d.omarchy-airplay`.
-Version 0.4.4 gives each extend session a unique headless output name
-(`AIRPLAY-<8 hex>`) so Hyprland monitor-ID reuse cannot retarget ownership.
-Earlier 0.4.x work locks DoubleTake credential updates, delivers PINs on stdin
-instead of process environment, redacts secrets from stream error UI, and
-adds the ownership marker plus input validation. If you installed ETroll's
-original, see [Moving from ETroll's original](#moving-from-etrolls-original)
-before installing.
+Version 0.4.5 hardens virtual-output ownership further (claim-before-create,
+runtime lock, bounded hyprctl capture, private state dirs) on top of 0.4.4's
+unique `AIRPLAY-<8 hex>` headless names that stop Hyprland monitor-ID reuse
+from retargeting ownership. Earlier 0.4.x work locks DoubleTake credential
+updates, delivers PINs on stdin instead of process environment, redacts
+secrets from stream error UI, and adds the ownership marker plus input
+validation. If you installed ETroll's original, see
+[Moving from ETroll's original](#moving-from-etrolls-original) before installing.
 
 Companion receiver plugin:
 [ne0vo1d/omarchy-airplay-mirror](https://github.com/ne0vo1d/omarchy-airplay-mirror)
@@ -327,12 +328,16 @@ mode `0600` under umask `077`. Stream output is forwarded with a per-line
 length cap so the shell's delimiter parser cannot retain an unbounded
 unterminated line. Extend records a private JSON ownership marker under
 `$XDG_RUNTIME_DIR` with the exact unique output name,
-`HYPRLAND_INSTANCE_SIGNATURE`, and the monitor id (diagnostics only). Stop
-and extend only reconfigure or remove an output whose exact unique name is in
-a marker for the current signature and which currently exists; they never
-touch any other output, including a plain `AIRPLAY` from older versions.
-Legacy or fixed-name markers are treated as stale and cleared. Missing
-`HYPRLAND_INSTANCE_SIGNATURE` refuses ownership claims. Receiver addresses,
+`HYPRLAND_INSTANCE_SIGNATURE`, and the monitor id (diagnostics only). The
+marker is claimed before `hyprctl output create`, under an exclusive flock,
+so a crash cannot leave an untracked orphan and concurrent ctl calls cannot
+race. Stop and extend only reconfigure or remove an output whose exact unique
+name is in a marker for the current signature and which currently exists;
+they never touch any other output, including a plain `AIRPLAY` from older
+versions. Legacy or fixed-name markers are treated as stale and cleared.
+Missing or malformed `HYPRLAND_INSTANCE_SIGNATURE` refuses ownership claims.
+hyprctl/ip helper output is size-capped; state directories must be user-owned
+with mode `0700`. Receiver addresses,
 device ids, port ranges, VAAPI driver names, and the DoubleTake path are
 validated before stream or `pkexec`/`ufw` use. Credential file updates take an
 exclusive flock on a private lock file then write atomically. Pairing PINs and
