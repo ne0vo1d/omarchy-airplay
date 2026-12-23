@@ -3,6 +3,16 @@
 An Omarchy bar plugin for discovering AirPlay receivers and mirroring a Wayland
 desktop through [DoubleTake](https://github.com/omarroth/doubletake).
 
+**This fork** ([ne0vo1d/omarchy-airplay](https://github.com/ne0vo1d/omarchy-airplay))
+is actively maintained by [ne0vo1d](https://github.com/ne0vo1d). It is based on
+[ETroll/omarchy-airplay](https://github.com/ETroll/omarchy-airplay) (MIT), with
+upstream fixes and features integrated here while that repository is inactive.
+
+Companion receiver plugin:
+[ne0vo1d/omarchy-airplay-mirror](https://github.com/ne0vo1d/omarchy-airplay-mirror)
+(Omarchy as an AirPlay receiver, built on UxPlay). Tested once with an iPhone
+sender; Omarchy-to-Omarchy mirroring is not yet tested.
+
 It is designed for Apple TV and compatible AirPlay receivers on the local
 network. The plugin discovers receivers, keeps a chosen receiver handy, and
 lets you pair, start, stop, or forget a receiver from the Omarchy bar.
@@ -248,3 +258,15 @@ language there by supplying the same message keys as the English map.
 ## License
 
 [MIT](LICENSE)
+
+
+## Credits
+
+- [ETroll](https://github.com/ETroll) (Karl Løland): original plugin
+- [ne0vo1d](https://github.com/ne0vo1d) (Steve): stream timeout, discovery, pairing fixes
+- [mhudack](https://github.com/mhudack) (Mike Hudack): UTF-8 Avahi receiver names
+- [aaronkhawkins](https://github.com/aaronkhawkins) (Aaron K. Hawkins): 4K Extend display and DoubleTake 0.7 pairing
+- [koenvb](https://github.com/koenvb) (Koen van Besien): discovered AirPlay port and device-id flags
+- [x3m](https://github.com/x3m) (Plamen Petkov): pin selected receiver; `gst-plugin-va` docs
+- [mivaldi](https://github.com/mivaldi): refresh panel on mirror start/stop
+- [moellenbeck](https://github.com/moellenbeck) (Martin Moellenbeck): AirPlay password support and diagnostics
