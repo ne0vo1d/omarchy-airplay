@@ -320,7 +320,7 @@ BarWidget {
     root.injectPanel()
   }
 
-  function streamCommand(credential) {
+  function streamCommand() {
     var executable = String(root.setting("doubletakePath", "doubletake"))
     var portRange = String(root.setting("portRange", "60000-60010"))
     var codec = String(root.setting("videoCodec", "h264"))
@@ -333,7 +333,6 @@ BarWidget {
     var command = ["env"]
     var vaapiDriver = String(root.setting("vaapiDriver", ""))
     if (vaapiDriver !== "") command.push("LIBVA_DRIVER_NAME=" + vaapiDriver)
-    if (credential) command.push("DOUBLETAKE_CODE=" + credential)
     command.push(executable)
     command.push("-target", root.selectedAddress)
     if (root.selectedPort > 0 && root.selectedPort <= 65535 && root.selectedPort !== 7000) {
@@ -351,7 +350,7 @@ BarWidget {
     root.cancelLaunch = false
     var secret = credential || root.pendingCredential || ""
     root.pendingCredential = ""
-    var command = root.streamCommand(secret)
+    var command = root.streamCommand()
     if (command === null) {
       root.streamError = root.t("invalidSettings")
       if (root.extendSessionActive || root.pendingExtendStart) {
@@ -365,6 +364,8 @@ BarWidget {
     root.streamingAddress = root.selectedAddress
     root.lastStreamLine = ""
     mirrorProcess.command = command
+    // Prefer Process.environment over argv so the secret is not visible in ps.
+    mirrorProcess.environment = secret ? { DOUBLETAKE_CODE: secret } : ({})
     mirrorProcess.running = true
     root.notify(root.t("mirroringTitle"), root.t("connecting", { name: root.selectedName }))
     root.injectPanel()
@@ -449,9 +450,19 @@ BarWidget {
     if (root.mirroring) {
       root.deliberateStop = true
       mirrorProcess.running = false
+      Qt.callLater(function() {
+        var result = root.start()
+        if (!(result === "preparing-capture" || result === "starting")) {
+          root.pairingPromptActive = true
+          root.pendingCredential = ""
+        }
+        root.injectPanel()
+      })
+      root.injectPanel()
+      return "pairing"
     }
     var result = root.start()
-    if (result === "preparing-capture" || result === "starting" || result === "pairing") root.pairingPromptActive = false
+    if (result === "preparing-capture" || result === "starting") root.pairingPromptActive = false
     else {
       root.pairingPromptActive = true
       root.pendingCredential = ""
@@ -789,6 +800,7 @@ BarWidget {
       onRead: function(line) { root.handleStreamLine(line) }
     }
     onExited: function(code) {
+      mirrorProcess.environment = ({})
       var wasDeliberate = root.deliberateStop
       root.deliberateStop = false
       var streamedAddress = root.streamingAddress !== "" ? root.streamingAddress : root.selectedAddress
