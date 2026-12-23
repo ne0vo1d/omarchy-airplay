@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "i18n/I18n.js" as I18n
 
@@ -845,6 +846,11 @@ BarWidget {
     }
   }
 
+  // Horizontal and vertical (left/right) bars. BarIconButton sizes its own
+  // slot for the bar orientation, so the widget follows the button on both
+  // axes. On a vertical bar the slot spans the bar's thickness (root.barSize).
+  readonly property bool verticalBar: root.vertical
+  readonly property int barThickness: root.barSize
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -881,8 +887,8 @@ BarWidget {
     text: "󰀟"
     active: root.mirroring
     dimmed: !root.mirroring
-    slotSize: Style.bar.statusSlot
-    fontSize: Style.font.icon
+    slotSize: Commons.Style.bar.statusSlot
+    fontSize: Commons.Style.font.icon
     tooltipText: root.mirroring
       ? root.t("tooltipMirroring", { name: root.selectedName })
       : root.t("tooltipChoose")
