@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-import ipaddress,json,os,re,selectors,stat,subprocess,sys,time
-MAX=65536; NAMES=96; IDS=re.compile(r"^[0-9A-Fa-f:]{2,64}$")
+import fcntl,ipaddress,json,os,re,selectors,stat,subprocess,sys,time
+MAX=65536; NAMES=96; IDS=re.compile(r"^[0-9A-Fa-f:]{2,64}$"); CREDS_LOCK=".credentials.lock"
 def die(s,c=2): print(s,file=sys.stderr); raise SystemExit(c)
 def dfd(name,create=False):
  base=os.environ.get("XDG_CONFIG_HOME",os.path.expanduser("~/.config"))
@@ -41,17 +41,38 @@ def unescape(s):
   return bytes([int(x)]) if int(x)<256 else m.group(0)
  return re.sub(rb"\\(\d{3}|\D)",f,s.encode("utf-8","surrogateescape")).decode("utf-8","replace")
 def clean(s,n):return "".join(c if c>=" " and c not in "\t\n\r" else " " for c in s)[:n].strip()
+def _load_creds_json(z):
+ if z is None: return {}
+ try: v=json.loads(z.decode())
+ except (UnicodeDecodeError,json.JSONDecodeError): die("Invalid DoubleTake credentials")
+ if not isinstance(v,dict): die("Invalid DoubleTake credentials")
+ return v
 def creds():
  try:d=dfd("doubletake")
  except FileNotFoundError:return {}
- try:
-  z=read(d,"credentials.json",1048576)
-  if z is None:return {}
-  v=json.loads(z.decode())
-  if not isinstance(v,dict):die("Invalid DoubleTake credentials")
-  return v
- except (UnicodeDecodeError,json.JSONDecodeError):die("Invalid DoubleTake credentials")
+ try: return _load_creds_json(read(d,"credentials.json",1048576))
  finally:os.close(d)
+def update_credentials(mutator,create=False):
+ # Exclusive flock on a private lock file in the same safe directory, then
+ # read-modify-write credentials.json atomically via write().
+ try: d=dfd("doubletake",create)
+ except FileNotFoundError: return False
+ old=os.umask(0o077)
+ try: lf=os.open(CREDS_LOCK,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600,dir_fd=d)
+ finally: os.umask(old)
+ try:
+  x=os.fstat(lf)
+  if not stat.S_ISREG(x.st_mode) or x.st_uid!=os.getuid() or x.st_mode&0o077:
+   die("Refusing insecure credentials lock file")
+  fcntl.flock(lf,fcntl.LOCK_EX)
+  try:
+   v=_load_creds_json(read(d,"credentials.json",1048576))
+   mutator(v)
+   write(d,"credentials.json",json.dumps(v,separators=(",",":")).encode())
+  finally: fcntl.flock(lf,fcntl.LOCK_UN)
+ finally:
+  os.close(lf); os.close(d)
+ return True
 def discovery():
  try:p=subprocess.Popen(["avahi-browse","--resolve","--terminate","--parsable","_airplay._tcp"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)
  except FileNotFoundError:die("avahi-browse is required",127)
@@ -103,7 +124,7 @@ def network():
  if "dev" not in r:raise SystemExit(1)
  dev=r[r.index("dev")+1]; ip=subprocess.run(["ip","-o","-4","addr","show","dev",dev,"scope","global"],capture_output=True,text=True,timeout=3).stdout.split()
  print("\t".join((clean(dev,32),"","",next((x for x in ip if "/" in x),""),"")))
-VIRTUAL_NAME="AIRPLAY"
+VIRTUAL_NAME="AIRPLAY"; MARKER_MAX=4096
 def rdfd(create=False):
  base=os.environ.get("XDG_RUNTIME_DIR")
  if not base: return None
@@ -119,19 +140,8 @@ def rdfd(create=False):
   if x.st_uid!=os.getuid() or not stat.S_ISDIR(x.st_mode) or x.st_mode&0o022: os.close(d); die("Unsafe runtime state directory")
   return d
  finally: os.close(b)
-def virtual_marker_owned():
- d=rdfd(False)
- if d is None: return False
- try:
-  z=read(d,"virtual-output",256)
-  if not z: return False
-  return z.decode("utf-8","replace").splitlines()[:1]==[VIRTUAL_NAME]
- finally: os.close(d)
-def virtual_marker_write():
- d=rdfd(True)
- if d is None: die("XDG_RUNTIME_DIR is required to track the AIRPLAY output",1)
- try: write(d,"virtual-output",(VIRTUAL_NAME+"\n").encode())
- finally: os.close(d)
+def hyprland_signature():
+ return os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
 def virtual_marker_clear():
  d=rdfd(False)
  if d is None: return
@@ -139,15 +149,74 @@ def virtual_marker_clear():
   try: os.unlink("virtual-output",dir_fd=d)
   except FileNotFoundError: pass
  finally: os.close(d)
-def virtual_find(name=VIRTUAL_NAME):
- try: r=subprocess.run(["hyprctl","monitors","-j"],capture_output=True,text=True,timeout=4)
+def virtual_marker_load():
+ # Private JSON marker: name, compositor signature, and the created output's id
+ # plus distinguishing fields. Legacy name-only markers are treated as stale.
+ d=rdfd(False)
+ if d is None: return None
+ try:
+  z=read(d,"virtual-output",MARKER_MAX)
+  if not z: return None
+  try: v=json.loads(z.decode("utf-8"))
+  except (UnicodeDecodeError,json.JSONDecodeError):
+   # Legacy "AIRPLAY\n" or other non-JSON content: stale.
+   return {"stale":True}
+  if not isinstance(v,dict) or v.get("name")!=VIRTUAL_NAME: return {"stale":True}
+  return v
+ finally: os.close(d)
+def virtual_monitors():
+ try: r=subprocess.run(["hyprctl","-j","monitors","all"],capture_output=True,text=True,timeout=4)
  except (subprocess.TimeoutExpired,FileNotFoundError): return None
  if r.returncode!=0: return None
  try: mons=json.loads(r.stdout)
  except json.JSONDecodeError: return None
+ return mons if isinstance(mons,list) else None
+def virtual_find(name=VIRTUAL_NAME):
+ mons=virtual_monitors()
+ if mons is None: return None
  for m in mons:
   if isinstance(m,dict) and m.get("name")==name: return m
  return None
+def virtual_marker_matches(marker,mon):
+ if not isinstance(marker,dict) or not isinstance(mon,dict): return False
+ if marker.get("id")!=mon.get("id"): return False
+ # Optional fields: when recorded non-empty, require an exact live match.
+ for key in ("serial","description"):
+  want=marker.get(key) or ""
+  if want and want!=(mon.get(key) or ""): return False
+ return True
+_UNSET=object()
+def virtual_marker_owned(mon=_UNSET):
+ # Owned only when the marker matches this compositor session and a live
+ # output with the recorded name/id/fields. Stale markers are cleared.
+ # Pass mon=None when the caller already observed that AIRPLAY is absent.
+ marker=virtual_marker_load()
+ if marker is None: return False
+ if marker.get("stale"):
+  virtual_marker_clear(); return False
+ sig=hyprland_signature()
+ if not sig or marker.get("signature")!=sig:
+  virtual_marker_clear(); return False
+ live=virtual_find() if mon is _UNSET else mon
+ if live is None or not virtual_marker_matches(marker,live):
+  virtual_marker_clear(); return False
+ return True
+def virtual_marker_write(mon):
+ sig=hyprland_signature()
+ if not sig: die("HYPRLAND_INSTANCE_SIGNATURE is required to claim AIRPLAY ownership",1)
+ if not isinstance(mon,dict) or mon.get("name")!=VIRTUAL_NAME or "id" not in mon:
+  die("AIRPLAY output identity is unavailable",1)
+ payload={
+  "name":VIRTUAL_NAME,
+  "signature":sig,
+  "id":mon.get("id"),
+  "serial":clean(str(mon.get("serial") or ""),128),
+  "description":clean(str(mon.get("description") or ""),160),
+ }
+ d=rdfd(True)
+ if d is None: die("XDG_RUNTIME_DIR is required to track the AIRPLAY output",1)
+ try: write(d,"virtual-output",json.dumps(payload,separators=(",",":")).encode())
+ finally: os.close(d)
 def virtual_fmt(m):
  w=int(m.get("width",0)); h=int(m.get("height",0)); hz=round(float(m.get("refreshRate",60))); sc=m.get("scale",1)
  sc_s=str(int(sc)) if float(sc).is_integer() else str(sc)
@@ -158,25 +227,28 @@ def virtual_display(q,a):
   if not m: raise SystemExit(1)
   print(virtual_fmt(m)); return
  if q=="virtual-off":
-  owned=virtual_marker_owned(); m=virtual_find()
+  m=virtual_find(); owned=virtual_marker_owned(m)
   if m:
-   if not owned: die("Refusing to remove a pre-existing AIRPLAY output",1)
+   if not owned: die("Refusing to remove an unowned or stale AIRPLAY output",1)
    r=subprocess.run(["hyprctl","output","remove",VIRTUAL_NAME],capture_output=True,text=True,timeout=4)
    if r.returncode!=0: die(clean(r.stderr or r.stdout or "Failed to remove AIRPLAY output",160),1)
-  if owned: virtual_marker_clear()
+  virtual_marker_clear()
   return
  mode=a[0] if len(a)>=1 else "3840x2160@60"
  scale=a[1] if len(a)>=2 else "2"
  if not re.fullmatch(r"\d{3,4}x\d{3,4}@\d{2,3}",mode): die("Invalid virtual display mode")
  if not re.fullmatch(r"(?:1|1\.5|2)",scale): die("Invalid virtual display scale")
- owned=virtual_marker_owned(); m=virtual_find()
+ m=virtual_find(); owned=virtual_marker_owned(m)
  if m and not owned:
-  # Pre-existing AIRPLAY without our session marker: leave it alone.
+  # Pre-existing or stale-marker AIRPLAY: leave the output alone.
   print(virtual_fmt(m)); return
  if not m:
+  if not hyprland_signature(): die("HYPRLAND_INSTANCE_SIGNATURE is required to claim AIRPLAY ownership",1)
   r=subprocess.run(["hyprctl","output","create","headless",VIRTUAL_NAME],capture_output=True,text=True,timeout=4)
   if r.returncode!=0: die(clean(r.stderr or r.stdout or "Failed to create AIRPLAY output",160),1)
-  virtual_marker_write()
+  m=virtual_find()
+  if not m: die("AIRPLAY output did not appear after create",1)
+  virtual_marker_write(m)
  expr=f'hl.monitor({{ output = "{VIRTUAL_NAME}", mode = "{mode}", position = "auto", scale = {scale} }})'
  r=subprocess.run(["hyprctl","eval",expr],capture_output=True,text=True,timeout=4)
  if r.returncode!=0: die(clean(r.stderr or r.stdout or "Failed to configure AIRPLAY output",160),1)
@@ -212,11 +284,11 @@ def main():
  elif q in ("paired","forget","clear-restore"):
   if len(a)!=1 or not IDS.fullmatch(a[0]):die("Invalid device ID")
   if q=="paired":raise SystemExit(0 if a[0] in creds() else 1)
-  try:d=dfd("doubletake")
-  except FileNotFoundError:return
-  try:
-   v=creds();v.pop(a[0],None) if q=="forget" else (v.get(a[0],{}).pop("restore_token",None) if isinstance(v.get(a[0]),dict) else None)
-   write(d,"credentials.json",json.dumps(v,separators=(",",":")).encode())
-  finally:os.close(d)
+  device=a[0]
+  def mutate(v):
+   if q=="forget": v.pop(device,None); return
+   entry=v.get(device)
+   if isinstance(entry,dict): entry.pop("restore_token",None)
+  update_credentials(mutate)
  else:die("Unknown command")
 if __name__=="__main__":main()
