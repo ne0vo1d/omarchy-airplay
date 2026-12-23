@@ -14,9 +14,9 @@ var messages = {
     stop: "Stop",
     forget: "Forget",
     mirrorTooltip: "Start mirroring to this receiver",
-    extendTooltip: "Extend the desktop onto this receiver with a 4K AIRPLAY monitor",
+    extendTooltip: "Extend the desktop onto this receiver with a dedicated 4K virtual monitor",
     stopTooltip: "Stop mirroring",
-    stopExtendTooltip: "Stop the extended display and remove the AIRPLAY monitor",
+    stopExtendTooltip: "Stop the extended display and remove the virtual monitor",
     cancelExtendTooltip: "Cancel the extended display setup",
     forgetTooltip: "Forget saved pairing; the next connection requires a PIN",
     pairNewReceiver: "PAIR A NEW RECEIVER",
@@ -49,11 +49,11 @@ var messages = {
     tooltipMirroring: "AirPlay mirroring to {name}",
     tooltipChoose: "Choose an AirPlay receiver",
     virtualDisplay: "VIRTUAL DISPLAY",
-    virtualDisplayActive: "AIRPLAY display active ({info}). Pick AIRPLAY in the share dialog to extend onto the TV.",
-    virtualDisplayInactive: "Create a dedicated 4K virtual monitor (AIRPLAY) so the TV has its own desktop instead of mirroring a monitor.",
+    virtualDisplayActive: "Virtual display active ({info}). Pick that output in the share dialog to extend onto the TV.",
+    virtualDisplayInactive: "Create a dedicated 4K virtual monitor so the TV has its own desktop instead of mirroring a monitor.",
     createVirtualDisplay: "Create 4K virtual display",
-    removeVirtualDisplay: "Remove AIRPLAY display",
-    virtualDisplayFailed: "Could not toggle the AIRPLAY virtual display."
+    removeVirtualDisplay: "Remove virtual display",
+    virtualDisplayFailed: "Could not toggle the virtual display."
   },
   nb: {
     airplayMirror: "AirPlay-speiling",
@@ -68,9 +68,9 @@ var messages = {
     stop: "Stopp",
     forget: "Glem",
     mirrorTooltip: "Start speiling til denne mottakeren",
-    extendTooltip: "Utvid skrivebordet til denne mottakeren med en 4K AIRPLAY-skjerm",
+    extendTooltip: "Utvid skrivebordet til denne mottakeren med en egen virtuell 4K-skjerm",
     stopTooltip: "Stopp speiling",
-    stopExtendTooltip: "Stopp utvidet skjerm og fjern AIRPLAY-skjermen",
+    stopExtendTooltip: "Stopp utvidet skjerm og fjern den virtuelle skjermen",
     cancelExtendTooltip: "Avbryt oppsett av utvidet skjerm",
     forgetTooltip: "Glem lagret paring; neste tilkobling krever PIN-kode",
     pairNewReceiver: "PAR EN NY MOTTAKER",
@@ -103,11 +103,11 @@ var messages = {
     tooltipMirroring: "AirPlay-speiling til {name}",
     tooltipChoose: "Velg en AirPlay-mottaker",
     virtualDisplay: "VIRTUELL SKJERM",
-    virtualDisplayActive: "AIRPLAY-skjerm aktiv ({info}). Velg AIRPLAY i delingsdialogen for å utvide til TV-en.",
-    virtualDisplayInactive: "Opprett en egen virtuell 4K-skjerm (AIRPLAY) slik at TV-en får sitt eget skrivebord.",
+    virtualDisplayActive: "Virtuell skjerm aktiv ({info}). Velg den utgangen i delingsdialogen for å utvide til TV-en.",
+    virtualDisplayInactive: "Opprett en egen virtuell 4K-skjerm slik at TV-en får sitt eget skrivebord.",
     createVirtualDisplay: "Opprett virtuell 4K-skjerm",
-    removeVirtualDisplay: "Fjern AIRPLAY-skjerm",
-    virtualDisplayFailed: "Kunne ikke endre virtuell AIRPLAY-skjerm."
+    removeVirtualDisplay: "Fjern virtuell skjerm",
+    virtualDisplayFailed: "Kunne ikke endre virtuell skjerm."
   }
 }
 

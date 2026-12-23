@@ -189,7 +189,7 @@ Panel {
               Text {
                 visible: root.virtualDisplayActive
                 width: parent.width
-                text: root.t("virtualDisplayActive", { info: root.virtualDisplayInfo || "3840x2160@60 · scale 2" })
+                text: root.t("virtualDisplayActive", { info: root.virtualDisplayInfo || "AIRPLAY-******** · 3840x2160@60 · scale 2" })
                 textFormat: Text.PlainText
                 color: Commons.Color.accent
                 font.family: root.fontFamily

@@ -1,4 +1,5 @@
 import fcntl
+import io
 import json
 import os
 import runpy
@@ -21,7 +22,7 @@ Streamer = RUN["Streamer"]
 LINE_MAX = RUN["LINE_MAX"]
 
 
-def _monitor(mid=42, name="AIRPLAY", serial="ser-1", description="Headless AIRPLAY"):
+def _monitor(mid=42, name="AIRPLAY-a1b2c3d4", serial="ser-1", description="Headless"):
     return {
         "id": mid,
         "name": name,
@@ -32,6 +33,10 @@ def _monitor(mid=42, name="AIRPLAY", serial="ser-1", description="Headless AIRPL
         "refreshRate": 60,
         "scale": 2,
     }
+
+
+def _legacy_monitor(mid=7):
+    return _monitor(mid=mid, name="AIRPLAY", description="Headless AIRPLAY")
 
 
 class UnescapeTest(unittest.TestCase):
@@ -103,7 +108,15 @@ class CredentialReadTest(unittest.TestCase):
 
 
 class VirtualOwnershipTest(unittest.TestCase):
-    def test_marker_roundtrip_records_session_and_output(self):
+    def test_virtual_name_format(self):
+        self.assertTrue(CTL["virtual_name_ok"]("AIRPLAY-deadbeef"))
+        self.assertFalse(CTL["virtual_name_ok"]("AIRPLAY"))
+        self.assertFalse(CTL["virtual_name_ok"]("AIRPLAY-DEADBEEF"))
+        self.assertFalse(CTL["virtual_name_ok"]("AIRPLAY-abcd"))
+        self.assertFalse(CTL["virtual_name_ok"]("HEADLESS-1"))
+        self.assertRegex(CTL["new_virtual_name"](), r"^AIRPLAY-[0-9a-f]{8}$")
+
+    def test_marker_roundtrip_records_session_and_unique_name(self):
         mon = _monitor()
         with tempfile.TemporaryDirectory() as runtime:
             env = {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}
@@ -113,11 +126,10 @@ class VirtualOwnershipTest(unittest.TestCase):
                 self.assertTrue(CTL["virtual_marker_owned"](mon))
                 marker = Path(runtime) / "omarchy-airplay" / "virtual-output"
                 data = json.loads(marker.read_text())
-                self.assertEqual(data["name"], "AIRPLAY")
+                self.assertEqual(data["name"], "AIRPLAY-a1b2c3d4")
                 self.assertEqual(data["signature"], "sig-abc")
                 self.assertEqual(data["id"], 42)
-                self.assertEqual(data["serial"], "ser-1")
-                self.assertEqual(data["description"], "Headless AIRPLAY")
+                self.assertNotIn("serial", data)
                 self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
                 CTL["virtual_marker_clear"]()
                 self.assertFalse(CTL["virtual_marker_owned"](mon))
@@ -131,6 +143,13 @@ class VirtualOwnershipTest(unittest.TestCase):
                     CTL["virtual_marker_write"](_monitor())
                 self.assertEqual(raised.exception.code, 1)
 
+    def test_refuses_legacy_fixed_name_in_marker_write(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
+                with self.assertRaises(SystemExit) as raised:
+                    CTL["virtual_marker_write"](_legacy_monitor())
+                self.assertEqual(raised.exception.code, 1)
+
     def test_stale_marker_after_compositor_restart(self):
         mon = _monitor()
         with tempfile.TemporaryDirectory() as runtime:
@@ -141,13 +160,23 @@ class VirtualOwnershipTest(unittest.TestCase):
                 marker = Path(runtime) / "omarchy-airplay" / "virtual-output"
                 self.assertFalse(marker.exists())
 
-    def test_replaced_output_same_name_is_unowned(self):
-        original = _monitor(mid=42, serial="ser-1")
-        replacement = _monitor(mid=99, serial="ser-2")
+    def test_id_reuse_same_unique_name_still_owned(self):
+        # Hyprland reuses the monitor ID for the same name once free. Ownership
+        # is the unique name + signature, so a reused id does not matter.
+        original = _monitor(mid=5, name="AIRPLAY-aabbccdd")
+        reused = _monitor(mid=5, name="AIRPLAY-aabbccdd", serial="other")
         with tempfile.TemporaryDirectory() as runtime:
             with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
                 CTL["virtual_marker_write"](original)
-                self.assertFalse(CTL["virtual_marker_owned"](replacement))
+                self.assertTrue(CTL["virtual_marker_owned"](reused))
+
+    def test_different_unique_name_is_unowned(self):
+        original = _monitor(mid=5, name="AIRPLAY-aabbccdd")
+        other = _monitor(mid=5, name="AIRPLAY-11223344")
+        with tempfile.TemporaryDirectory() as runtime:
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
+                CTL["virtual_marker_write"](original)
+                self.assertFalse(CTL["virtual_marker_owned"](other))
                 marker = Path(runtime) / "omarchy-airplay" / "virtual-output"
                 self.assertFalse(marker.exists())
 
@@ -163,17 +192,30 @@ class VirtualOwnershipTest(unittest.TestCase):
                 self.assertFalse(CTL["virtual_marker_owned"](mon))
                 self.assertFalse(marker.exists())
 
-    def test_virtual_off_refuses_preexisting_without_marker(self):
+    def test_legacy_fixed_name_json_marker_is_stale(self):
+        mon = _legacy_monitor()
+        with tempfile.TemporaryDirectory() as runtime:
+            state = Path(runtime) / "omarchy-airplay"
+            state.mkdir(mode=0o700)
+            marker = state / "virtual-output"
+            marker.write_text(json.dumps({"name": "AIRPLAY", "signature": "sig-abc", "id": 7}))
+            marker.chmod(0o600)
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
+                self.assertFalse(CTL["virtual_marker_owned"](mon))
+                self.assertFalse(marker.exists())
+
+    def test_virtual_off_leaves_legacy_airplay_untouched(self):
+        legacy = _legacy_monitor()
         with tempfile.TemporaryDirectory() as runtime:
             with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
                 with patch.object(sys, "argv", ["omarchy-airplay-ctl", "virtual-off"]):
                     with patch("subprocess.run") as run:
                         run.return_value.returncode = 0
-                        run.return_value.stdout = json.dumps([_monitor()])
+                        run.return_value.stdout = json.dumps([legacy])
                         run.return_value.stderr = ""
-                        with self.assertRaises(SystemExit) as raised:
-                            main()
-                        self.assertEqual(raised.exception.code, 1)
+                        with patch("sys.stderr", new_callable=io.StringIO) as err:
+                            self.assertIsNone(main())
+                            self.assertIn("hyprctl output remove AIRPLAY", err.getvalue())
                         for call in run.call_args_list:
                             args = call.args[0] if call.args else call[0][0]
                             self.assertNotEqual(args[:3], ["hyprctl", "output", "remove"])
@@ -189,15 +231,13 @@ class VirtualOwnershipTest(unittest.TestCase):
                         run.return_value.returncode = 0
                         run.return_value.stdout = json.dumps([mon])
                         run.return_value.stderr = ""
-                        with self.assertRaises(SystemExit) as raised:
-                            main()
-                        self.assertEqual(raised.exception.code, 1)
+                        self.assertIsNone(main())
                         for call in run.call_args_list:
                             args = call.args[0] if call.args else call[0][0]
                             self.assertNotEqual(args[:3], ["hyprctl", "output", "remove"])
 
-    def test_virtual_off_removes_owned_output(self):
-        mon = _monitor()
+    def test_virtual_off_removes_owned_unique_output(self):
+        mon = _monitor(name="AIRPLAY-feedface")
         with tempfile.TemporaryDirectory() as runtime:
             with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
                 CTL["virtual_marker_write"](mon)
@@ -219,38 +259,80 @@ class VirtualOwnershipTest(unittest.TestCase):
                             (call.args[0] if call.args else call[0][0])
                             for call in run.call_args_list
                         ]
-                        self.assertIn(["hyprctl", "output", "remove", "AIRPLAY"], remove_calls)
+                        self.assertIn(["hyprctl", "output", "remove", "AIRPLAY-feedface"], remove_calls)
+                        self.assertNotIn(["hyprctl", "output", "remove", "AIRPLAY"], remove_calls)
                 marker = Path(runtime) / "omarchy-airplay" / "virtual-output"
                 self.assertFalse(marker.exists())
 
-    def test_virtual_on_records_live_output_identity(self):
-        mon = _monitor()
+    def test_virtual_on_creates_unique_name_and_leaves_legacy_alone(self):
+        legacy = _legacy_monitor(mid=1)
         with tempfile.TemporaryDirectory() as runtime:
             with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
-                calls = {"n": 0}
+                created_name = {"value": None}
+                commands = []
 
                 def run_side_effect(cmd, **kwargs):
+                    commands.append(list(cmd))
                     result = MagicMock()
                     result.returncode = 0
                     result.stderr = ""
-                    if cmd[:3] == ["hyprctl", "-j", "monitors"]:
-                        calls["n"] += 1
-                        # Before create: absent. After create/configure: present.
-                        result.stdout = "[]" if calls["n"] == 1 else json.dumps([mon])
+                    if cmd[:3] == ["hyprctl", "output", "create"]:
+                        created_name["value"] = cmd[4]
+                        result.stdout = "ok"
+                    elif cmd[:3] == ["hyprctl", "-j", "monitors"]:
+                        mons = [legacy]
+                        if created_name["value"]:
+                            mons.append(_monitor(mid=9, name=created_name["value"]))
+                        result.stdout = json.dumps(mons)
                     else:
                         result.stdout = "ok"
                     return result
 
                 with patch("subprocess.run", side_effect=run_side_effect):
                     with patch("time.sleep"):
-                        with patch.object(sys, "argv", ["omarchy-airplay-ctl", "virtual-on", "3840x2160@60", "2"]):
-                            self.assertIsNone(main())
+                        with patch("sys.stderr", new_callable=io.StringIO):
+                            with patch.object(sys, "argv", ["omarchy-airplay-ctl", "virtual-on", "3840x2160@60", "2"]):
+                                self.assertIsNone(main())
+                self.assertTrue(CTL["virtual_name_ok"](created_name["value"]))
+                create_calls = [c for c in commands if c[:3] == ["hyprctl", "output", "create"]]
+                self.assertEqual(create_calls, [["hyprctl", "output", "create", "headless", created_name["value"]]])
+                self.assertFalse(any(c[:3] == ["hyprctl", "output", "remove"] for c in commands))
+                eval_calls = [c for c in commands if c[:2] == ["hyprctl", "eval"]]
+                self.assertEqual(len(eval_calls), 1)
+                self.assertIn(f'output = "{created_name["value"]}"', eval_calls[0][2])
                 marker = Path(runtime) / "omarchy-airplay" / "virtual-output"
                 data = json.loads(marker.read_text())
+                self.assertEqual(data["name"], created_name["value"])
                 self.assertEqual(data["signature"], "sig-abc")
-                self.assertEqual(data["id"], 42)
-                self.assertEqual(data["serial"], "ser-1")
-                self.assertGreaterEqual(calls["n"], 2)
+                self.assertEqual(data["id"], 9)
+
+    def test_virtual_on_reconfigures_owned_unique_output(self):
+        mon = _monitor(name="AIRPLAY-0badf00d")
+        with tempfile.TemporaryDirectory() as runtime:
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "HYPRLAND_INSTANCE_SIGNATURE": "sig-abc"}, clear=False):
+                CTL["virtual_marker_write"](mon)
+                commands = []
+
+                def run_side_effect(cmd, **kwargs):
+                    commands.append(list(cmd))
+                    result = MagicMock()
+                    result.returncode = 0
+                    result.stderr = ""
+                    if cmd[:3] == ["hyprctl", "-j", "monitors"]:
+                        result.stdout = json.dumps([mon])
+                    else:
+                        result.stdout = "ok"
+                    return result
+
+                with patch("subprocess.run", side_effect=run_side_effect):
+                    with patch("time.sleep"):
+                        with patch.object(sys, "argv", ["omarchy-airplay-ctl", "virtual-on", "2560x1440@60", "1.5"]):
+                            self.assertIsNone(main())
+                self.assertFalse(any(c[:3] == ["hyprctl", "output", "create"] for c in commands))
+                eval_calls = [c for c in commands if c[:2] == ["hyprctl", "eval"]]
+                self.assertEqual(len(eval_calls), 1)
+                self.assertIn('output = "AIRPLAY-0badf00d"', eval_calls[0][2])
+                self.assertIn('mode = "2560x1440@60"', eval_calls[0][2])
 
 
 class StreamLineBoundTest(unittest.TestCase):

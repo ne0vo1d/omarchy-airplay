@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-import fcntl,ipaddress,json,os,re,selectors,stat,subprocess,sys,time
+import fcntl,ipaddress,json,os,re,secrets,selectors,stat,subprocess,sys,time
 MAX=65536; NAMES=96; IDS=re.compile(r"^[0-9A-Fa-f:]{2,64}$"); CREDS_LOCK=".credentials.lock"
+# Each extend session creates a unique headless name. Hyprland reuses monitor
+# IDs for the same name once free (MonitorState::getNextAvailableMonitorID), so
+# a fixed "AIRPLAY" name is not a stable ownership key within one compositor.
+VIRTUAL_NAME_RE=re.compile(r"^AIRPLAY-[0-9a-f]{8}$"); LEGACY_VIRTUAL_NAME="AIRPLAY"
+LEGACY_REMOVE_HINT="To remove a leftover legacy AIRPLAY output manually: hyprctl output remove AIRPLAY"
 def die(s,c=2): print(s,file=sys.stderr); raise SystemExit(c)
 def dfd(name,create=False):
  base=os.environ.get("XDG_CONFIG_HOME",os.path.expanduser("~/.config"))
@@ -124,7 +129,7 @@ def network():
  if "dev" not in r:raise SystemExit(1)
  dev=r[r.index("dev")+1]; ip=subprocess.run(["ip","-o","-4","addr","show","dev",dev,"scope","global"],capture_output=True,text=True,timeout=3).stdout.split()
  print("\t".join((clean(dev,32),"","",next((x for x in ip if "/" in x),""),"")))
-VIRTUAL_NAME="AIRPLAY"; MARKER_MAX=4096
+MARKER_MAX=4096
 def rdfd(create=False):
  base=os.environ.get("XDG_RUNTIME_DIR")
  if not base: return None
@@ -142,6 +147,10 @@ def rdfd(create=False):
  finally: os.close(b)
 def hyprland_signature():
  return os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or ""
+def virtual_name_ok(name):
+ return isinstance(name,str) and VIRTUAL_NAME_RE.fullmatch(name) is not None
+def new_virtual_name():
+ return f"AIRPLAY-{secrets.token_hex(4)}"
 def virtual_marker_clear():
  d=rdfd(False)
  if d is None: return
@@ -150,8 +159,8 @@ def virtual_marker_clear():
   except FileNotFoundError: pass
  finally: os.close(d)
 def virtual_marker_load():
- # Private JSON marker: name, compositor signature, and the created output's id
- # plus distinguishing fields. Legacy name-only markers are treated as stale.
+ # Private JSON marker: unique output name + compositor signature (+ id for
+ # diagnostics). Legacy name-only / fixed-AIRPLAY markers are stale.
  d=rdfd(False)
  if d is None: return None
  try:
@@ -160,8 +169,11 @@ def virtual_marker_load():
   try: v=json.loads(z.decode("utf-8"))
   except (UnicodeDecodeError,json.JSONDecodeError):
    # Legacy "AIRPLAY\n" or other non-JSON content: stale.
+   return {"stale":True,"legacy":True}
+  if not isinstance(v,dict) or not virtual_name_ok(v.get("name")):
+   return {"stale":True,"legacy":isinstance(v,dict) and v.get("name")==LEGACY_VIRTUAL_NAME}
+  if not isinstance(v.get("signature"),str) or not v.get("signature"):
    return {"stale":True}
-  if not isinstance(v,dict) or v.get("name")!=VIRTUAL_NAME: return {"stale":True}
   return v
  finally: os.close(d)
 def virtual_monitors():
@@ -171,90 +183,117 @@ def virtual_monitors():
  try: mons=json.loads(r.stdout)
  except json.JSONDecodeError: return None
  return mons if isinstance(mons,list) else None
-def virtual_find(name=VIRTUAL_NAME):
+def virtual_find_named(name):
+ # Lookup by exact name without format checks (used for legacy hints only).
+ if not isinstance(name,str) or not name: return None
  mons=virtual_monitors()
  if mons is None: return None
  for m in mons:
   if isinstance(m,dict) and m.get("name")==name: return m
  return None
-def virtual_marker_matches(marker,mon):
- if not isinstance(marker,dict) or not isinstance(mon,dict): return False
- if marker.get("id")!=mon.get("id"): return False
- # Optional fields: when recorded non-empty, require an exact live match.
- for key in ("serial","description"):
-  want=marker.get(key) or ""
-  if want and want!=(mon.get(key) or ""): return False
- return True
+def virtual_find(name):
+ # Only ever operate on plugin-owned unique names; never plain AIRPLAY.
+ if not virtual_name_ok(name): return None
+ return virtual_find_named(name)
+def virtual_wait(name,attempts=10,delay=0.05):
+ for _ in range(attempts):
+  m=virtual_find(name)
+  if m: return m
+  time.sleep(delay)
+ return None
 _UNSET=object()
 def virtual_marker_owned(mon=_UNSET):
- # Owned only when the marker matches this compositor session and a live
- # output with the recorded name/id/fields. Stale markers are cleared.
- # Pass mon=None when the caller already observed that AIRPLAY is absent.
+ # Owned when the marker's unique name matches this compositor session and a
+ # live output with that exact name. Pass mon= to supply a already-observed
+ # monitor (or None when absent) instead of querying hyprctl again.
  marker=virtual_marker_load()
  if marker is None: return False
- if marker.get("stale"):
+ if marker.get("stale") or not virtual_name_ok(marker.get("name")):
   virtual_marker_clear(); return False
  sig=hyprland_signature()
  if not sig or marker.get("signature")!=sig:
   virtual_marker_clear(); return False
- live=virtual_find() if mon is _UNSET else mon
- if live is None or not virtual_marker_matches(marker,live):
+ live=virtual_find(marker["name"]) if mon is _UNSET else mon
+ if live is None or not isinstance(live,dict) or live.get("name")!=marker.get("name"):
   virtual_marker_clear(); return False
  return True
+def virtual_owned_monitor():
+ # Live owned monitor for this session, or None after clearing a stale marker.
+ marker=virtual_marker_load()
+ if marker is None: return None
+ name=marker.get("name")
+ if marker.get("stale") or not virtual_name_ok(name):
+  virtual_marker_clear(); return None
+ sig=hyprland_signature()
+ if not sig or marker.get("signature")!=sig:
+  virtual_marker_clear(); return None
+ live=virtual_find(name)
+ if live is None:
+  virtual_marker_clear(); return None
+ return live
 def virtual_marker_write(mon):
  sig=hyprland_signature()
- if not sig: die("HYPRLAND_INSTANCE_SIGNATURE is required to claim AIRPLAY ownership",1)
- if not isinstance(mon,dict) or mon.get("name")!=VIRTUAL_NAME or "id" not in mon:
-  die("AIRPLAY output identity is unavailable",1)
+ if not sig: die("HYPRLAND_INSTANCE_SIGNATURE is required to claim virtual output ownership",1)
+ name=mon.get("name") if isinstance(mon,dict) else None
+ if not virtual_name_ok(name) or "id" not in mon:
+  die("Virtual output identity is unavailable",1)
  payload={
-  "name":VIRTUAL_NAME,
+  "name":name,
   "signature":sig,
   "id":mon.get("id"),
-  "serial":clean(str(mon.get("serial") or ""),128),
-  "description":clean(str(mon.get("description") or ""),160),
  }
  d=rdfd(True)
- if d is None: die("XDG_RUNTIME_DIR is required to track the AIRPLAY output",1)
+ if d is None: die("XDG_RUNTIME_DIR is required to track the virtual output",1)
  try: write(d,"virtual-output",json.dumps(payload,separators=(",",":")).encode())
  finally: os.close(d)
 def virtual_fmt(m):
+ name=m.get("name") or "?"
  w=int(m.get("width",0)); h=int(m.get("height",0)); hz=round(float(m.get("refreshRate",60))); sc=m.get("scale",1)
  sc_s=str(int(sc)) if float(sc).is_integer() else str(sc)
- return f"{w}x{h}@{hz} · scale {sc_s}"
+ return f"{name} · {w}x{h}@{hz} · scale {sc_s}"
+def virtual_legacy_hint():
+ if virtual_find_named(LEGACY_VIRTUAL_NAME) is not None:
+  print(LEGACY_REMOVE_HINT,file=sys.stderr)
 def virtual_display(q,a):
  if q=="virtual-status":
-  m=virtual_find()
+  m=virtual_owned_monitor()
   if not m: raise SystemExit(1)
   print(virtual_fmt(m)); return
  if q=="virtual-off":
-  m=virtual_find(); owned=virtual_marker_owned(m)
+  m=virtual_owned_monitor()
   if m:
-   if not owned: die("Refusing to remove an unowned or stale AIRPLAY output",1)
-   r=subprocess.run(["hyprctl","output","remove",VIRTUAL_NAME],capture_output=True,text=True,timeout=4)
-   if r.returncode!=0: die(clean(r.stderr or r.stdout or "Failed to remove AIRPLAY output",160),1)
+   name=m["name"]
+   r=subprocess.run(["hyprctl","output","remove",name],capture_output=True,text=True,timeout=4)
+   if r.returncode!=0: die(clean(r.stderr or r.stdout or f"Failed to remove {name} output",160),1)
+  else:
+   # Never touch a plain AIRPLAY left by older versions; only hint how.
+   virtual_legacy_hint()
   virtual_marker_clear()
   return
  mode=a[0] if len(a)>=1 else "3840x2160@60"
  scale=a[1] if len(a)>=2 else "2"
  if not re.fullmatch(r"\d{3,4}x\d{3,4}@\d{2,3}",mode): die("Invalid virtual display mode")
  if not re.fullmatch(r"(?:1|1\.5|2)",scale): die("Invalid virtual display scale")
- m=virtual_find(); owned=virtual_marker_owned(m)
- if m and not owned:
-  # Pre-existing or stale-marker AIRPLAY: leave the output alone.
-  print(virtual_fmt(m)); return
+ m=virtual_owned_monitor()
  if not m:
-  if not hyprland_signature(): die("HYPRLAND_INSTANCE_SIGNATURE is required to claim AIRPLAY ownership",1)
-  r=subprocess.run(["hyprctl","output","create","headless",VIRTUAL_NAME],capture_output=True,text=True,timeout=4)
-  if r.returncode!=0: die(clean(r.stderr or r.stdout or "Failed to create AIRPLAY output",160),1)
-  m=virtual_find()
-  if not m: die("AIRPLAY output did not appear after create",1)
+  if not hyprland_signature(): die("HYPRLAND_INSTANCE_SIGNATURE is required to claim virtual output ownership",1)
+  # Leave any leftover legacy AIRPLAY alone; create a fresh unique name.
+  virtual_legacy_hint()
+  name=new_virtual_name()
+  r=subprocess.run(["hyprctl","output","create","headless",name],capture_output=True,text=True,timeout=4)
+  if r.returncode!=0: die(clean(r.stderr or r.stdout or f"Failed to create {name} output",160),1)
+  m=virtual_wait(name)
+  if not m: die(f"{name} output did not appear after create",1)
   virtual_marker_write(m)
- expr=f'hl.monitor({{ output = "{VIRTUAL_NAME}", mode = "{mode}", position = "auto", scale = {scale} }})'
+ else:
+  name=m["name"]
+ if not virtual_name_ok(name): die("Refusing to configure an invalid virtual output name",1)
+ expr=f'hl.monitor({{ output = "{name}", mode = "{mode}", position = "auto", scale = {scale} }})'
  r=subprocess.run(["hyprctl","eval",expr],capture_output=True,text=True,timeout=4)
- if r.returncode!=0: die(clean(r.stderr or r.stdout or "Failed to configure AIRPLAY output",160),1)
+ if r.returncode!=0: die(clean(r.stderr or r.stdout or f"Failed to configure {name} output",160),1)
  time.sleep(0.5)
- m=virtual_find()
- print(virtual_fmt(m) if m else f"{mode} · scale {scale}")
+ m=virtual_find(name)
+ print(virtual_fmt(m) if m else f"{name} · {mode} · scale {scale}")
 def main():
  if len(sys.argv)<2:die("Missing command")
  q,a=sys.argv[1],sys.argv[2:]
