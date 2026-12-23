@@ -12,7 +12,9 @@ Changes in this fork include DoubleTake 0.7 pairing, the AirPlay port and
 device-id flags, UTF-8 receiver names, stream timeout and discovery fixes, and a
 4K **Extend** mode that turns the TV into a separate second desktop. From
 version 0.4.0 the plugin uses its own ID, `io.github.ne0vo1d.omarchy-airplay`.
-If you installed ETroll's original, see
+Version 0.4.1 hardens credential file checks, bounds stream line assembly for
+the shell parser, and only reconfigures or removes an **AIRPLAY** output that
+this plugin session created. If you installed ETroll's original, see
 [Moving from ETroll's original](#moving-from-etrolls-original) before installing.
 
 Companion receiver plugin:
@@ -215,7 +217,9 @@ Each receiver row has two one-click actions. The screen icon starts regular
 mirroring to that receiver. The extend icon creates the configured headless 4K
 **AIRPLAY** monitor and then starts DoubleTake so the TV becomes a separate
 extended desktop. Stop ends the session. If the session created the AIRPLAY
-monitor, stopping also removes it, so no ghost display is left behind.
+monitor, stopping also removes it, so no ghost display is left behind. A
+pre-existing output already named AIRPLAY is left alone (reported, not
+reconfigured or removed).
 
 For a new receiver, start either action once. The PIN field appears at the top
 of the panel as soon as the receiver shows its PIN. Enter the four digits and
@@ -310,10 +314,15 @@ AirPlay receiver on the local network. Pair only with receivers you trust, and
 keep firewall rules limited to trusted receiver addresses.
 
 Receiver discovery is bounded to 32 IPv4 receivers with sanitized, length-
-limited names. Local state and DoubleTake credentials are read only from
-regular, user-owned, non-group/world-writable files without following links.
-External helper processes have timeouts, output limits, and process-group
-cleanup.
+limited names. Local state and DoubleTake credentials are opened nonblocking
+without following links, then read only when they are regular, user-owned
+files with private permissions (no group/other bits); writers create them
+mode `0600` under umask `077`. Stream output is forwarded with a per-line
+length cap so the shell's delimiter parser cannot retain an unbounded
+unterminated line. Extend records a session marker under `$XDG_RUNTIME_DIR`
+and only reconfigures or removes an AIRPLAY output that marker shows this
+session created. External helper processes have timeouts, output limits, and
+process-group cleanup.
 
 ## Languages
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import os,selectors,signal,subprocess,sys,time
-MAX=65536
+MAX=65536; LINE_MAX=4096
 PIN_PROMPT=b"Enter the PIN shown on the receiver:"
 
 def stop(p):
@@ -19,8 +19,31 @@ def relay(stream,data):
 class Streamer:
  # Forward output immediately, but hold back enough bytes to make sure every
  # interactive PIN prompt ends with a newline for line-oriented readers.
+ # Cap each assembled line so an unterminated flood cannot grow without bound
+ # in this helper or in the shell's delimiter parser.
  def __init__(self,out):
-  self.out=out;self.held=bytearray()
+  self.out=out;self.held=bytearray();self.linelen=0
+ def _emit(self,data):
+  i=0
+  while i<len(data):
+   nl=data.find(b"\n",i)
+   if nl<0:
+    chunk=data[i:]
+    while self.linelen+len(chunk)>LINE_MAX:
+     take=LINE_MAX-self.linelen
+     if take<=0:
+      relay(self.out,b"\n");self.linelen=0;continue
+     relay(self.out,chunk[:take]+b"\n");chunk=chunk[take:];self.linelen=0
+    if chunk:
+     relay(self.out,chunk);self.linelen+=len(chunk)
+    return
+   piece=data[i:nl+1]
+   while self.linelen+len(piece)>LINE_MAX+1:
+    take=LINE_MAX-self.linelen
+    if take<=0:
+     relay(self.out,b"\n");self.linelen=0;continue
+    relay(self.out,piece[:take]+b"\n");piece=piece[take:];self.linelen=0
+   relay(self.out,piece);self.linelen=0;i=nl+1
  def feed(self,data):
   self.held.extend(data)
   while True:
@@ -29,18 +52,23 @@ class Streamer:
    end=at+len(PIN_PROMPT)
    if len(self.held)<=end:
     self.held.extend(b"\n")
-    relay(self.out,bytes(self.held));self.held.clear();return
+    self._emit(bytes(self.held));self.held.clear();return
    if self.held[end:end+1]==b" ":del self.held[end:end+1]
    if self.held[end:end+1]!=b"\n":self.held[end:end]=b"\n"
-   relay(self.out,bytes(self.held[:end+1]));del self.held[:end+1]
+   self._emit(bytes(self.held[:end+1]));del self.held[:end+1]
   keep=0
   for n in range(min(len(PIN_PROMPT)-1,len(self.held)),0,-1):
    if PIN_PROMPT.startswith(self.held[-n:]):keep=n;break
+  # Bound the held prefix itself so a partial PIN match cannot retain an
+  # unbounded unterminated line.
+  if keep and len(self.held)-keep>=LINE_MAX:
+   self._emit(bytes(self.held[:-keep]));del self.held[:-keep];keep=0
   if len(self.held)>keep:
    cut=len(self.held)-keep
-   relay(self.out,bytes(self.held[:cut]));del self.held[:cut]
+   self._emit(bytes(self.held[:cut]));del self.held[:cut]
  def flush(self):
-  if self.held:relay(self.out,bytes(self.held));self.held.clear()
+  if self.held:self._emit(bytes(self.held));self.held.clear()
+  if self.linelen:relay(self.out,b"\n");self.linelen=0
 
 def stream(cmd):
  # Streaming mode: stdin belongs to DoubleTake so the QML Process can write
