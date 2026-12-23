@@ -43,9 +43,13 @@ Install the required repository packages:
 sudo pacman -S --needed \
   avahi jq \
   gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad \
-  gst-plugins-ugly gst-libav \
+  gst-plugins-ugly gst-libav gst-plugin-va \
   pipewire xdg-desktop-portal xdg-desktop-portal-hyprland
 ```
+
+`gst-plugin-va` provides `vapostproc` and `vah264enc`. Arch ships these in
+their own package rather than in `gst-plugins-bad`. Without it DoubleTake may
+fall back to software conversion and encoding.
 
 Install the stable DoubleTake package from the AUR with your AUR helper:
 

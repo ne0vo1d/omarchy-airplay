@@ -21,6 +21,8 @@ BarWidget {
   property bool receiverAvailable: false
   property bool pairingRequired: false
   property bool pairingPromptActive: false
+  property bool configuredPasswordRequired: false
+  property string pendingCredential: ""
   property string discoveryError: ""
   property string streamError: ""
   property string lastStreamLine: ""
@@ -44,7 +46,7 @@ BarWidget {
 
   readonly property var mirroredProperties: [
     "bar", "settings", "receivers", "selectedName", "selectedAddress",
-    "selectedDeviceId", "selectedPort", "receiverAvailable", "pairingRequired", "pairingPromptActive", "discoveryError", "streamError", "mirroring",
+    "selectedDeviceId", "selectedPort", "receiverAvailable", "pairingRequired", "pairingPromptActive", "configuredPasswordRequired", "discoveryError", "streamError", "mirroring",
     "streamingAddress", "extendSessionActive", "pendingExtendStart",
     "networkDescription", "firewallError", "firewallManaged",
     "virtualDisplayActive", "virtualDisplayInfo", "virtualDisplayError"
@@ -108,7 +110,7 @@ BarWidget {
     return pinned.concat(rest)
   }
 
-    function parseReceivers(text) {
+  function parseReceivers(text) {
     var found = []
     var lines = String(text).trim().split("\n")
     for (var i = 0; i < lines.length; i++) {
@@ -136,6 +138,7 @@ BarWidget {
     if (!(resolvedPort > 0 && resolvedPort <= 65535)) resolvedPort = 7000
     root.receiverAvailable = true
     root.pairingPromptActive = false
+    root.configuredPasswordRequired = false
     for (var i = 0; i < root.receivers.length; i++) {
       if (root.receivers[i].address === address) {
         root.pairingRequired = !root.receivers[i].paired
@@ -264,6 +267,8 @@ BarWidget {
     root.receiverAvailable = false
     root.pairingRequired = false
     root.pairingPromptActive = false
+    root.configuredPasswordRequired = false
+    root.pendingCredential = ""
     clearProcess.command = [root.ctlPath, "clear"]
     clearProcess.running = true
     root.injectPanel()
@@ -315,7 +320,7 @@ BarWidget {
     root.injectPanel()
   }
 
-  function streamCommand() {
+  function streamCommand(credential) {
     var executable = String(root.setting("doubletakePath", "doubletake"))
     var portRange = String(root.setting("portRange", "60000-60010"))
     var codec = String(root.setting("videoCodec", "h264"))
@@ -328,6 +333,7 @@ BarWidget {
     var command = ["env"]
     var vaapiDriver = String(root.setting("vaapiDriver", ""))
     if (vaapiDriver !== "") command.push("LIBVA_DRIVER_NAME=" + vaapiDriver)
+    if (credential) command.push("DOUBLETAKE_CODE=" + credential)
     command.push(executable)
     command.push("-target", root.selectedAddress)
     if (root.selectedPort > 0 && root.selectedPort <= 65535 && root.selectedPort !== 7000) {
@@ -339,11 +345,13 @@ BarWidget {
     return [root.runnerPath, "--timeout", "0", "--"].concat(command)
   }
 
-  function launchStream() {
+  function launchStream(credential) {
     root.streamError = ""
     root.deliberateStop = false
     root.cancelLaunch = false
-    var command = root.streamCommand()
+    var secret = credential || root.pendingCredential || ""
+    root.pendingCredential = ""
+    var command = root.streamCommand(secret)
     if (command === null) {
       root.streamError = root.t("invalidSettings")
       if (root.extendSessionActive || root.pendingExtendStart) {
@@ -420,22 +428,36 @@ BarWidget {
   }
 
   function pair(code) {
-    var clean = String(code).replace(/\s/g, "")
-    if (!/^\d{4}$/.test(clean)) return "invalid-code"
-    if (root.mirroring) {
+    var raw = String(code)
+    if (raw.length < 1 || raw.length > 128 || /[\u0000-\u001f\u007f]/.test(raw)) return "invalid-code"
+    var pin = raw.replace(/\s/g, "")
+    var isPin = /^\d{4}$/.test(pin)
+    var credential = isPin ? pin : raw
+    if (root.mirroring && isPin && !root.configuredPasswordRequired) {
       root.pairingAttemptInFlight = true
       root.pairingPromptActive = false
       pairingCompleteTimer.restart()
-      mirrorProcess.write(clean + "\n")
+      mirrorProcess.write(credential + "\n")
       root.injectPanel()
       return "pairing"
     }
-    root.pairingPromptActive = true
+    root.setReceiverPairing(root.selectedAddress, true)
+    root.pairingPromptActive = false
+    root.pairingAttemptInFlight = true
+    pairingCompleteTimer.restart()
+    root.pendingCredential = credential
+    if (root.mirroring) {
+      root.deliberateStop = true
+      mirrorProcess.running = false
+    }
     var result = root.start()
-    if (result === "preparing-capture" || result === "starting") root.pairingPromptActive = true
-    else root.pairingPromptActive = false
+    if (result === "preparing-capture" || result === "starting" || result === "pairing") root.pairingPromptActive = false
+    else {
+      root.pairingPromptActive = true
+      root.pendingCredential = ""
+    }
     root.injectPanel()
-    return result
+    return result === "starting" || result === "preparing-capture" ? "pairing" : result
   }
 
   function handleStreamLine(line) {
@@ -778,13 +800,20 @@ BarWidget {
       root.cancelLaunch = false
       if (ownsExtend) root.disableVirtualDisplay()
       if (!wasDeliberate && code !== 0) {
+        var detail = String(root.lastStreamLine).replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)? /, "").slice(0, 200)
+        var passwordRequired = /password cannot be empty|configured password/i.test(detail)
+        var credentialRequired = passwordRequired || /pin|pairing code|enter the pin/i.test(detail)
+        if (credentialRequired) {
+          root.pairingRequired = true
+          root.pairingPromptActive = true
+          root.configuredPasswordRequired = passwordRequired
+        }
         if (root.pairingAttemptInFlight) {
           root.pairingAttemptInFlight = false
           pairingCompleteTimer.stop()
           if (streamedAddress !== "") root.setReceiverPairing(streamedAddress, false)
           root.pairingPromptActive = true
         }
-        var detail = String(root.lastStreamLine).replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)? /, "").slice(0, 200)
         root.streamError = root.t("connectionFailed", { code: code }) + (detail !== "" ? "\n" + detail : "")
         root.lastStreamLine = ""
         root.notify(root.t("connectionFailedTitle"), root.streamError)

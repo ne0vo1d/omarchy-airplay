@@ -149,18 +149,17 @@ Panel {
 
             TextField {
               id: pairingCode
-              width: Style.space(120)
+              width: Style.space(180)
               placeholderText: root.t("pin")
-              maximumLength: 4
-              inputMethodHints: Qt.ImhDigitsOnly
-              validator: RegularExpressionValidator { regularExpression: /\d{0,4}/ }
+              maximumLength: 128
+              echoMode: TextInput.Password
               onAccepted: if (pairButton.enabled) pairButton.clicked()
             }
 
             Button {
               id: pairButton
               text: root.t("pairAndConnect")
-              enabled: pairingCode.text.length === 4
+              enabled: pairingCode.text.length > 0
               onClicked: {
                 if (root.hostWidget) root.hostWidget.pair(pairingCode.text)
                 pairingCode.text = ""
