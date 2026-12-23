@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "i18n/I18n.js" as I18n
 
@@ -33,9 +34,9 @@ Panel {
   property string virtualDisplayInfo: ""
   property string virtualDisplayError: ""
 
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.45)
-  readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string fontFamily: bar ? bar.fontFamily : Commons.Style.font.family
   readonly property string localeName: Qt.locale().name
 
   function t(key, values) { return I18n.t(root.localeName, key, values) }
@@ -59,8 +60,8 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(400))
-    contentHeight: panel.fittedContentHeight(contentColumn.implicitHeight, Style.space(620))
+    contentWidth: panel.fittedContentWidth(Commons.Style.space(400))
+    contentHeight: panel.fittedContentHeight(contentColumn.implicitHeight, Commons.Style.space(620))
 
     PanelKeyCatcher {
       id: keyCatcher
@@ -80,7 +81,7 @@ Panel {
         Column {
           id: contentColumn
           width: parent.width
-          spacing: Style.spacing.panelGap
+          spacing: Commons.Style.spacing.panelGap
 
           PanelHero {
             title: root.t("airplayMirror")
@@ -95,9 +96,9 @@ Panel {
               Text {
                 text: "󰀟"
                 textFormat: Text.PlainText
-                color: root.mirroring ? Color.accent : root.foreground
+                color: root.mirroring ? Commons.Color.accent : root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.display
+                font.pixelSize: Commons.Style.font.display
               }
             }
 
@@ -106,7 +107,7 @@ Panel {
                 iconText: "󰑐"
                 tooltipText: root.t("discoverReceivers")
                 foreground: root.foreground
-                hoverColor: Color.accent
+                hoverColor: Commons.Color.accent
                 fontFamily: root.fontFamily
                 onClicked: if (root.hostWidget) root.hostWidget.discover()
               }
@@ -118,9 +119,9 @@ Panel {
             width: parent.width
             text: root.streamError
             textFormat: Text.PlainText
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
 
@@ -138,18 +139,18 @@ Panel {
             textFormat: Text.PlainText
             color: root.dim
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
 
           Row {
             visible: root.pairingPromptActive && root.pairingRequired && root.selectedAddress !== ""
             width: parent.width
-            spacing: Style.spacing.sm
+            spacing: Commons.Style.spacing.sm
 
             TextField {
               id: pairingCode
-              width: Style.space(180)
+              width: Commons.Style.space(180)
               placeholderText: root.t("pin")
               maximumLength: 128
               echoMode: TextInput.Password
@@ -170,29 +171,29 @@ Panel {
           Rectangle {
             visible: root.virtualDisplayActive || root.virtualDisplayError !== ""
             width: parent.width
-            implicitHeight: virtualBanner.implicitHeight + Style.spacing.md * 2
-            radius: Style.cornerRadius
-            color: Style.hoverFillFor(root.virtualDisplayActive ? Color.accent : root.foreground, root.foreground)
+            implicitHeight: virtualBanner.implicitHeight + Commons.Style.spacing.md * 2
+            radius: Commons.Style.cornerRadius
+            color: Commons.Style.hoverFillFor(root.virtualDisplayActive ? Commons.Color.accent : root.foreground, root.foreground)
             border.width: root.virtualDisplayActive ? 1 : 0
-            border.color: root.virtualDisplayActive ? Color.accent : "transparent"
+            border.color: root.virtualDisplayActive ? Commons.Color.accent : "transparent"
 
             Column {
               id: virtualBanner
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
-              anchors.leftMargin: Style.spacing.rowPaddingX
-              anchors.rightMargin: Style.spacing.rowPaddingX
-              spacing: Style.spacing.xs
+              anchors.leftMargin: Commons.Style.spacing.rowPaddingX
+              anchors.rightMargin: Commons.Style.spacing.rowPaddingX
+              spacing: Commons.Style.spacing.xs
 
               Text {
                 visible: root.virtualDisplayActive
                 width: parent.width
                 text: root.t("virtualDisplayActive", { info: root.virtualDisplayInfo || "3840x2160@60 · scale 2" })
                 textFormat: Text.PlainText
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Commons.Style.font.caption
                 wrapMode: Text.WordWrap
               }
 
@@ -201,9 +202,9 @@ Panel {
                 width: parent.width
                 text: root.virtualDisplayError
                 textFormat: Text.PlainText
-                color: Color.urgent
+                color: Commons.Color.urgent
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Commons.Style.font.caption
                 wrapMode: Text.WordWrap
               }
 
@@ -228,9 +229,9 @@ Panel {
             width: parent.width
             text: root.discoveryError
             textFormat: Text.PlainText
-            color: root.discoveryError === root.t("noReceivers") ? root.dim : Color.urgent
+            color: root.discoveryError === root.t("noReceivers") ? root.dim : Commons.Color.urgent
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
 
@@ -249,30 +250,30 @@ Panel {
               readonly property bool pendingHere: selected && (root.pendingExtendStart || settingUpExtend)
 
               width: contentColumn.width
-              implicitHeight: receiverContent.implicitHeight + Style.spacing.lg * 2
-              radius: Style.cornerRadius
+              implicitHeight: receiverContent.implicitHeight + Commons.Style.spacing.lg * 2
+              radius: Commons.Style.cornerRadius
               color: selected
-                ? Style.hoverFillFor(Color.accent, root.foreground)
-                : (hovered ? Style.hoverFillFor(root.foreground, root.foreground) : "transparent")
+                ? Commons.Style.hoverFillFor(Commons.Color.accent, root.foreground)
+                : (hovered ? Commons.Style.hoverFillFor(root.foreground, root.foreground) : "transparent")
               border.width: selected ? 1 : 0
-              border.color: selected ? Color.accent : "transparent"
+              border.color: selected ? Commons.Color.accent : "transparent"
 
               Item {
                 id: receiverContent
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: Style.spacing.rowPaddingX
-                anchors.rightMargin: Style.spacing.rowPaddingX
+                anchors.leftMargin: Commons.Style.spacing.rowPaddingX
+                anchors.rightMargin: Commons.Style.spacing.rowPaddingX
                 implicitHeight: Math.max(receiverLabels.implicitHeight, actionRow.implicitHeight)
 
                 Text {
                   id: receiverGlyph
                   text: receiverRow.paired ? "󰄬" : "󰀟"
                   textFormat: Text.PlainText
-                  color: receiverRow.paired ? Color.accent : root.dim
+                  color: receiverRow.paired ? Commons.Color.accent : root.dim
                   font.family: root.fontFamily
-                  font.pixelSize: Style.font.icon
+                  font.pixelSize: Commons.Style.font.icon
                   anchors.verticalCenter: parent.verticalCenter
                   anchors.left: parent.left
                 }
@@ -280,11 +281,11 @@ Panel {
                 Column {
                   id: receiverLabels
                   anchors.left: receiverGlyph.right
-                  anchors.leftMargin: Style.spacing.lg
+                  anchors.leftMargin: Commons.Style.spacing.lg
                   anchors.right: actionRow.left
-                  anchors.rightMargin: Style.spacing.lg
+                  anchors.rightMargin: Commons.Style.spacing.lg
                   anchors.verticalCenter: parent.verticalCenter
-                  spacing: Style.spacing.xxs
+                  spacing: Commons.Style.spacing.xxs
 
                   Text {
                     width: parent.width
@@ -292,7 +293,7 @@ Panel {
                     textFormat: Text.PlainText
                     color: root.foreground
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.body
+                    font.pixelSize: Commons.Style.font.body
                     font.bold: true
                     elide: Text.ElideRight
                   }
@@ -303,7 +304,7 @@ Panel {
                     textFormat: Text.PlainText
                     color: root.dim
                     font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
+                    font.pixelSize: Commons.Style.font.caption
                     elide: Text.ElideRight
                   }
                 }
@@ -326,7 +327,7 @@ Panel {
 
                 Row {
                   id: actionRow
-                  spacing: Style.spacing.xs
+                  spacing: Commons.Style.spacing.xs
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
 
@@ -336,7 +337,7 @@ Panel {
                     iconText: "󰀟"
                     tooltipText: root.t("mirrorTooltip")
                     foreground: root.foreground
-                    hoverColor: Color.accent
+                    hoverColor: Commons.Color.accent
                     fontFamily: root.fontFamily
                     onClicked: {
                       if (!root.hostWidget) return
@@ -351,7 +352,7 @@ Panel {
                     iconText: "󰍺"
                     tooltipText: root.t("extendTooltip")
                     foreground: root.foreground
-                    hoverColor: Color.accent
+                    hoverColor: Commons.Color.accent
                     fontFamily: root.fontFamily
                     onClicked: {
                       if (!root.hostWidget) return
@@ -367,7 +368,7 @@ Panel {
                       ? root.t("cancelExtendTooltip")
                       : (root.extendSessionActive ? root.t("stopExtendTooltip") : root.t("stopTooltip"))
                     foreground: root.foreground
-                    hoverColor: Color.urgent
+                    hoverColor: Commons.Color.urgent
                     fontFamily: root.fontFamily
                     onClicked: if (root.hostWidget) root.hostWidget.stop()
                   }
@@ -376,7 +377,7 @@ Panel {
                     iconText: "󰆴"
                     tooltipText: root.t("forgetTooltip")
                     foreground: root.foreground
-                    hoverColor: Color.urgent
+                    hoverColor: Commons.Color.urgent
                     visible: receiverRow.paired
                     fontFamily: root.fontFamily
                     onClicked: if (root.hostWidget) root.hostWidget.forgetReceiver(receiverRow.modelData)
@@ -402,7 +403,7 @@ Panel {
             textFormat: Text.PlainText
             color: root.dim
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
 
@@ -413,9 +414,9 @@ Panel {
               ? root.t("firewallManaged", { address: root.selectedAddress })
               : root.t("firewallHelp", { address: root.selectedAddress })
             textFormat: Text.PlainText
-            color: root.firewallManaged ? Color.accent : root.dim
+            color: root.firewallManaged ? Commons.Color.accent : root.dim
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
 
@@ -424,9 +425,9 @@ Panel {
             width: parent.width
             text: root.firewallError
             textFormat: Text.PlainText
-            color: Color.urgent
+            color: Commons.Color.urgent
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
 
@@ -442,7 +443,7 @@ Panel {
             textFormat: Text.PlainText
             color: root.dim
             font.family: root.fontFamily
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
         }
