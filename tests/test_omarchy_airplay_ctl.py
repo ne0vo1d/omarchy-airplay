@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import runpy
@@ -280,6 +281,103 @@ class RunnerTimeoutTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as raised:
                 RUN["main"]()
             self.assertEqual(raised.exception.code, 2)
+
+
+class CredentialsLockTest(unittest.TestCase):
+    def test_forget_locks_and_writes_atomically(self):
+        with tempfile.TemporaryDirectory() as config_home:
+            dt = Path(config_home) / "doubletake"
+            dt.mkdir(mode=0o700)
+            creds = dt / "credentials.json"
+            creds.write_text('{"AA:BB":{"restore_token":"t"},"CC:DD":{}}')
+            creds.chmod(0o600)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": config_home}):
+                with patch.object(sys, "argv", ["omarchy-airplay-ctl", "forget", "AA:BB"]):
+                    self.assertIsNone(main())
+            data = json.loads(creds.read_text())
+            self.assertNotIn("AA:BB", data)
+            self.assertIn("CC:DD", data)
+            self.assertEqual(stat.S_IMODE(creds.stat().st_mode), 0o600)
+            lock = dt / ".credentials.lock"
+            self.assertTrue(lock.is_file())
+            self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+
+    def test_clear_restore_under_lock(self):
+        with tempfile.TemporaryDirectory() as config_home:
+            dt = Path(config_home) / "doubletake"
+            dt.mkdir(mode=0o700)
+            creds = dt / "credentials.json"
+            creds.write_text('{"AA:BB":{"restore_token":"secret","keep":1}}')
+            creds.chmod(0o600)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": config_home}):
+                with patch.object(sys, "argv", ["omarchy-airplay-ctl", "clear-restore", "AA:BB"]):
+                    self.assertIsNone(main())
+            data = json.loads(creds.read_text())
+            self.assertEqual(data["AA:BB"], {"keep": 1})
+            self.assertNotIn("restore_token", data["AA:BB"])
+
+    def test_update_credentials_holds_exclusive_lock(self):
+        with tempfile.TemporaryDirectory() as config_home:
+            dt = Path(config_home) / "doubletake"
+            dt.mkdir(mode=0o700)
+            creds = dt / "credentials.json"
+            creds.write_text("{}")
+            creds.chmod(0o600)
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": config_home}):
+                held = []
+
+                def mutator(v):
+                    # While the mutator runs the exclusive lock must be held:
+                    # a non-blocking lock attempt on the same file must fail.
+                    d = CTL["dfd"]("doubletake")
+                    try:
+                        lf = os.open(CTL["CREDS_LOCK"], os.O_RDWR | os.O_NOFOLLOW, dir_fd=d)
+                        try:
+                            with self.assertRaises(BlockingIOError):
+                                fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            held.append(True)
+                        finally:
+                            os.close(lf)
+                    finally:
+                        os.close(d)
+                    v["locked"] = True
+
+                self.assertTrue(CTL["update_credentials"](mutator))
+                self.assertEqual(held, [True])
+                self.assertEqual(json.loads(creds.read_text()), {"locked": True})
+
+
+class PinNotInEnvTest(unittest.TestCase):
+    def test_child_env_strips_doubletake_code(self):
+        with patch.dict(os.environ, {"DOUBLETAKE_CODE": "1234", "PATH": os.environ.get("PATH", "")}, clear=False):
+            env = RUN["child_env"]()
+            self.assertNotIn("DOUBLETAKE_CODE", env)
+            self.assertIn("PATH", env)
+
+    def test_stream_popen_does_not_pass_doubletake_code(self):
+        seen = {}
+
+        def fake_popen(cmd, **kwargs):
+            seen["env"] = kwargs.get("env")
+            proc = MagicMock()
+            proc.stdout = MagicMock()
+            proc.stderr = MagicMock()
+            proc.pid = 1
+            proc.poll.return_value = 0
+            proc.wait.return_value = 0
+            return proc
+
+        with patch.dict(os.environ, {"DOUBLETAKE_CODE": "9999"}, clear=False):
+            with patch("subprocess.Popen", side_effect=fake_popen):
+                with patch("selectors.DefaultSelector") as sel_cls:
+                    sel = MagicMock()
+                    sel.get_map.return_value = {}
+                    sel.select.return_value = []
+                    sel_cls.return_value = sel
+                    with patch.object(sys, "stdin"):
+                        RUN["stream"](["true"])
+        self.assertIsNotNone(seen.get("env"))
+        self.assertNotIn("DOUBLETAKE_CODE", seen["env"])
 
 
 if __name__ == "__main__":

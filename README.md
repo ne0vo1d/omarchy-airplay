@@ -12,10 +12,9 @@ Changes in this fork include DoubleTake 0.7 pairing, the AirPlay port and
 device-id flags, UTF-8 receiver names, stream timeout and discovery fixes, and a
 4K **Extend** mode that turns the TV into a separate second desktop. From
 version 0.4.0 the plugin uses its own ID, `io.github.ne0vo1d.omarchy-airplay`.
-Version 0.4.2 ties the AIRPLAY ownership marker to the Hyprland compositor
-session and the specific headless output created, validates untrusted
-receiver/settings inputs before privileged firewall and stream commands, and
-keeps the 0.4.1 credential and stream-line hardening. If you installed
+Version 0.4.3 locks DoubleTake credential updates, delivers PINs on stdin
+instead of process environment, and redacts secrets from stream error UI, on
+top of the 0.4.2 ownership-marker and input-validation work. If you installed
 ETroll's original, see [Moving from ETroll's original](#moving-from-etrolls-original)
 before installing.
 
@@ -328,8 +327,11 @@ re-read live monitors and only touch the output when the signature and
 identity still match; stale markers are cleared and left alone. Missing
 `HYPRLAND_INSTANCE_SIGNATURE` refuses ownership claims. Receiver addresses,
 device ids, port ranges, VAAPI driver names, and the DoubleTake path are
-validated before stream or `pkexec`/`ufw` use. External helpers have
-timeouts, output limits, and process-group cleanup.
+validated before stream or `pkexec`/`ufw` use. Credential file updates take an
+exclusive flock on a private lock file then write atomically. Pairing PINs and
+passwords go to DoubleTake on stdin (never `DOUBLETAKE_CODE` / process env);
+stream error text is redacted before display. External helpers have timeouts,
+output limits, and process-group cleanup.
 
 ### Marketplace capability notes
 

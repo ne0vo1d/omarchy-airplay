@@ -70,10 +70,16 @@ class Streamer:
   if self.held:self._emit(bytes(self.held));self.held.clear()
   if self.linelen:relay(self.out,b"\n");self.linelen=0
 
+def child_env():
+ # Never forward DOUBLETAKE_CODE into the child: the widget delivers PINs and
+ # passwords on stdin after the helper prompts, so the secret is not exposed
+ # via /proc/*/environ on the runner or DoubleTake process.
+ env=os.environ.copy(); env.pop("DOUBLETAKE_CODE",None); return env
+
 def stream(cmd):
  # Streaming mode: stdin belongs to DoubleTake so the QML Process can write
  # the PIN, and output is relayed as it arrives instead of being buffered.
- p=subprocess.Popen(cmd,stdin=sys.stdin,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+ p=subprocess.Popen(cmd,stdin=sys.stdin,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=child_env())
  def handler(*_):stop(p);raise SystemExit(143)
  signal.signal(signal.SIGTERM,handler);signal.signal(signal.SIGINT,handler)
  sel=selectors.DefaultSelector()
@@ -92,7 +98,7 @@ def stream(cmd):
  return p.returncode
 
 def bounded(cmd,timeout):
- p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+ p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True,env=child_env())
  def handler(*_):stop(p);raise SystemExit(143)
  signal.signal(signal.SIGTERM,handler);signal.signal(signal.SIGINT,handler)
  deadline=time.monotonic()+timeout

@@ -23,7 +23,6 @@ BarWidget {
   property bool pairingRequired: false
   property bool pairingPromptActive: false
   property bool configuredPasswordRequired: false
-  property string pendingCredential: ""
   property string discoveryError: ""
   property string streamError: ""
   property string lastStreamLine: ""
@@ -89,6 +88,34 @@ BarWidget {
     if (path === "doubletake") return true
     if (path.indexOf("..") >= 0) return false
     return /^\/[A-Za-z0-9._/-]*\/doubletake$/.test(path)
+  }
+
+  function clearStartupSecrets() {
+    mirrorProcess.startupSecret = ""
+    clearRestoreProcess.startupSecret = ""
+  }
+
+  function redactStreamDetail(text) {
+    // Never surface raw helper output that may contain PINs, passwords, or
+    // key material. Keep a short, redacted summary for error UI only.
+    var s = String(text || "")
+    s = s.replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)? /, "")
+    s = s.replace(/(pin|password|passwd|passphrase|pairing code|code|credential|token|secret)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    s = s.replace(/\b\d{4}\b/g, "[redacted]")
+    s = s.replace(/\b[0-9A-Fa-f]{16,}\b/g, "[redacted]")
+    s = s.replace(/\b[A-Za-z0-9+/=_-]{24,}\b/g, "[redacted]")
+    return s.slice(0, 200).trim()
+  }
+
+  function deliverStartupSecret(promptText) {
+    var secret = mirrorProcess.startupSecret
+    if (secret === "") return false
+    var lower = String(promptText || "").toLowerCase()
+    if (!(lower.indexOf("enter the pin") >= 0 || lower.indexOf("configured password") >= 0 ||
+          lower.indexOf("pairing password") >= 0 || lower.indexOf("password:") >= 0)) return false
+    mirrorProcess.startupSecret = ""
+    mirrorProcess.write(secret + "\n")
+    return true
   }
 
   function t(key, values) { return I18n.t(root.localeName, key, values) }
@@ -319,7 +346,7 @@ BarWidget {
     root.pairingRequired = false
     root.pairingPromptActive = false
     root.configuredPasswordRequired = false
-    root.pendingCredential = ""
+    root.clearStartupSecrets()
     clearProcess.command = [root.ctlPath, "clear"]
     clearProcess.running = true
     root.injectPanel()
@@ -403,10 +430,10 @@ BarWidget {
     root.streamError = ""
     root.deliberateStop = false
     root.cancelLaunch = false
-    var secret = credential || root.pendingCredential || ""
-    root.pendingCredential = ""
+    var secret = credential ? String(credential) : ""
     var command = root.streamCommand()
     if (command === null) {
+      root.clearStartupSecrets()
       root.streamError = root.t("invalidSettings")
       if (root.extendSessionActive || root.pendingExtendStart) {
         root.extendSessionActive = false
@@ -419,15 +446,18 @@ BarWidget {
     root.streamingAddress = root.selectedAddress
     root.lastStreamLine = ""
     mirrorProcess.command = command
-    // Prefer Process.environment over argv so the secret is not visible in ps.
-    mirrorProcess.environment = secret ? { DOUBLETAKE_CODE: secret } : ({})
+    // Never put the PIN/password in Process.environment (visible in /proc).
+    // Hold it on the Process until DoubleTake prompts, then write it on stdin.
+    mirrorProcess.environment = ({})
+    mirrorProcess.startupSecret = secret
+    clearRestoreProcess.startupSecret = ""
     mirrorProcess.running = true
     root.notify(root.t("mirroringTitle"), root.t("connecting", { name: root.selectedName }))
     root.injectPanel()
     return "starting"
   }
 
-  function start() {
+  function start(credential) {
     if (root.mirroring) return "already-running"
     if (clearRestoreProcess.running) return "preparing-capture"
     if (root.cancelLaunch) return "cancelling"
@@ -437,13 +467,15 @@ BarWidget {
     }
     root.streamError = ""
     root.pairingPromptActive = false
+    var secret = credential ? String(credential) : ""
     if (root.boolSetting("alwaysPromptForCapture", true) && root.selectedDeviceId !== "") {
+      clearRestoreProcess.startupSecret = secret
       clearRestoreProcess.command = [root.ctlPath, "clear-restore", root.selectedDeviceId]
       clearRestoreProcess.running = true
       root.injectPanel()
       return "preparing-capture"
     }
-    return root.launchStream()
+    return root.launchStream(secret)
   }
 
   function stop(silent) {
@@ -454,6 +486,7 @@ BarWidget {
         root.cancelLaunch = true
         clearRestoreProcess.running = false
       }
+      root.clearStartupSecrets()
       if (!root.mirroring) {
         root.disableVirtualDisplay()
         if (!silent) root.notify(root.t("mirroringTitle"), root.t("stopped", { name: root.selectedName }))
@@ -469,6 +502,7 @@ BarWidget {
           root.cancelLaunch = true
           clearRestoreProcess.running = false
         }
+        root.clearStartupSecrets()
         if (wasExtend) root.disableVirtualDisplay()
         if (!silent) root.notify(root.t("mirroringTitle"), root.t("stopped", { name: root.selectedName }))
         root.injectPanel()
@@ -477,6 +511,7 @@ BarWidget {
       return "stopped"
     }
     root.deliberateStop = true
+    root.clearStartupSecrets()
     mirrorProcess.running = false
     if (!silent) root.notify(root.t("mirroringTitle"), root.t("stopped", { name: root.selectedName }))
     root.injectPanel()
@@ -501,26 +536,26 @@ BarWidget {
     root.pairingPromptActive = false
     root.pairingAttemptInFlight = true
     pairingCompleteTimer.restart()
-    root.pendingCredential = credential
     if (root.mirroring) {
       root.deliberateStop = true
+      root.clearStartupSecrets()
       mirrorProcess.running = false
       Qt.callLater(function() {
-        var result = root.start()
+        var result = root.start(credential)
         if (!(result === "preparing-capture" || result === "starting")) {
           root.pairingPromptActive = true
-          root.pendingCredential = ""
+          root.clearStartupSecrets()
         }
         root.injectPanel()
       })
       root.injectPanel()
       return "pairing"
     }
-    var result = root.start()
+    var result = root.start(credential)
     if (result === "preparing-capture" || result === "starting") root.pairingPromptActive = false
     else {
       root.pairingPromptActive = true
-      root.pendingCredential = ""
+      root.clearStartupSecrets()
     }
     root.injectPanel()
     return result === "starting" || result === "preparing-capture" ? "pairing" : result
@@ -531,8 +566,9 @@ BarWidget {
     // already bounds lines, but truncate here too if a long chunk arrives.
     var text = String(line || "")
     if (text.length > 4096) text = text.slice(0, 4096)
-    if (text.trim() !== "") root.lastStreamLine = text.trim()
     var lower = text.toLowerCase()
+    root.deliverStartupSecret(text)
+    if (text.trim() !== "") root.lastStreamLine = root.redactStreamDetail(text)
     if (lower.indexOf("enter the pin") >= 0 && !root.pairingPromptActive) {
       root.pairingPromptActive = true
       root.pairingRequired = true
@@ -543,6 +579,7 @@ BarWidget {
       root.pairingAttemptInFlight = false
       pairingCompleteTimer.stop()
       root.pairingPromptActive = false
+      root.clearStartupSecrets()
       var pairedAddress = root.streamingAddress !== "" ? root.streamingAddress : root.selectedAddress
       if (pairedAddress !== "") root.setReceiverPairing(pairedAddress, true)
       root.discover()
@@ -550,6 +587,7 @@ BarWidget {
       root.pairingAttemptInFlight = false
       pairingCompleteTimer.stop()
       root.pairingPromptActive = true
+      root.clearStartupSecrets()
       root.injectPanel()
     }
   }
@@ -568,6 +606,7 @@ BarWidget {
   }
 
   Component.onDestruction: {
+    root.clearStartupSecrets()
     loadProcess.running = false; networkProcess.running = false; firewallLoadProcess.running = false
     virtualStatusProcess.running = false; virtualToggleProcess.running = false
     firewallAllowProcess.running = false; firewallLookupForForgetProcess.running = false; firewallRemoveProcess.running = false
@@ -775,18 +814,23 @@ BarWidget {
   Process {
     id: clearRestoreProcess
     property string errText: ""
+    property string startupSecret: ""
     stderr: StdioCollector { waitForEnd: true; onStreamFinished: clearRestoreProcess.errText = text }
     onExited: function(code) {
       var cancelled = root.cancelLaunch
+      var secret = clearRestoreProcess.startupSecret
+      clearRestoreProcess.startupSecret = ""
       root.cancelLaunch = false
       if (cancelled) {
         clearRestoreProcess.errText = ""
+        root.clearStartupSecrets()
         root.injectPanel()
         return
       }
-      if (code === 0) root.launchStream()
+      if (code === 0) root.launchStream(secret)
       else {
-        root.streamError = String(clearRestoreProcess.errText).trim() || root.t("capturePreparationFailed")
+        root.clearStartupSecrets()
+        root.streamError = root.redactStreamDetail(clearRestoreProcess.errText) || root.t("capturePreparationFailed")
         if (root.extendSessionActive) {
           root.extendSessionActive = false
           root.pendingExtendStart = false
@@ -811,7 +855,7 @@ BarWidget {
     property string errText: ""
     stderr: StdioCollector { waitForEnd: true; onStreamFinished: forgetProcess.errText = text }
     onExited: function(code) {
-      if (code !== 0) root.streamError = String(forgetProcess.errText).trim() || root.t("pairingForgetFailed")
+      if (code !== 0) root.streamError = root.redactStreamDetail(forgetProcess.errText) || root.t("pairingForgetFailed")
       else {
         if (root.forgettingAddress === root.selectedAddress) root.firewallManaged = false
         root.notify(root.t("pairingForgottenTitle"), root.t("pairingForgotten"))
@@ -857,6 +901,7 @@ BarWidget {
 
   Process {
     id: mirrorProcess
+    property string startupSecret: ""
     stdinEnabled: true
     stdout: SplitParser {
       onRead: function(line) { root.handleStreamLine(line) }
@@ -866,6 +911,7 @@ BarWidget {
     }
     onExited: function(code) {
       mirrorProcess.environment = ({})
+      mirrorProcess.startupSecret = ""
       var wasDeliberate = root.deliberateStop
       root.deliberateStop = false
       var streamedAddress = root.streamingAddress !== "" ? root.streamingAddress : root.selectedAddress
@@ -877,7 +923,8 @@ BarWidget {
       root.cancelLaunch = false
       if (ownsExtend) root.disableVirtualDisplay()
       if (!wasDeliberate && code !== 0) {
-        var detail = String(root.lastStreamLine).replace(/^\d{4}\/\d\d\/\d\d \d\d:\d\d:\d\d(\.\d+)? /, "").slice(0, 200)
+        // lastStreamLine is already redacted; match prompt classes without raw secrets.
+        var detail = String(root.lastStreamLine)
         var passwordRequired = /password cannot be empty|configured password/i.test(detail)
         var credentialRequired = passwordRequired || /pin|pairing code|enter the pin/i.test(detail)
         if (credentialRequired) {
